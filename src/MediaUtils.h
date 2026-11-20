@@ -4,6 +4,7 @@
 #include <QCollator>
 #include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QImageReader>
@@ -16,6 +17,9 @@
 #include <QStringList>
 
 #include <algorithm>
+#ifdef Q_OS_LINUX
+#include <sys/stat.h>
+#endif
 
 namespace MediaUtils {
 
@@ -316,15 +320,24 @@ inline void sortFiles(const QDir &directory, QStringList &fileNames,
     });
 }
 
-// Include file metadata in the key so an image replaced in-place is decoded
-// again instead of showing a stale pixmap from the global cache.
+// A sync tool can preserve both length and mtime. On Linux, ctime changes
+// on in-place writes and the inode changes on atomic replacement.
 inline QString imageCacheKey(const QString &filePath)
 {
     const QFileInfo info(filePath);
-    return QStringLiteral("flashview:%1:%2:%3")
-        .arg(info.absoluteFilePath())
-        .arg(info.size())
-        .arg(info.lastModified().toMSecsSinceEpoch());
+    const QString path = info.absoluteFilePath();
+#ifdef Q_OS_LINUX
+    struct stat st;
+    if (::stat(QFile::encodeName(path).constData(), &st) == 0) {
+        return QStringLiteral("flashview:%1:%2:%3:%4:%5:%6:%7:")
+            .arg(st.st_dev).arg(st.st_ino).arg(st.st_size)
+            .arg(st.st_mtim.tv_sec).arg(st.st_mtim.tv_nsec)
+            .arg(st.st_ctim.tv_sec).arg(st.st_ctim.tv_nsec) + path;
+    }
+#endif
+    return QStringLiteral("flashview:%1:%2:%3:")
+        .arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch())
+        .arg(info.metadataChangeTime().toMSecsSinceEpoch()) + path;
 }
 
 } // namespace MediaUtils

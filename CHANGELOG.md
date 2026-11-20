@@ -70,6 +70,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Opening a hidden file explicitly now selects that file. An unavailable
+  target preserves the previous folder and selection, and Delete rechecks the
+  selected file if it changes while the confirmation dialog is open.
+- Delete regression tests use a private desktop trash and verify that a
+  previously trashed file with the same name can still be restored.
+- Quick Look keeps a dragged preview on screen as media dimensions change,
+  restores its preferred position when space allows, and starts the next
+  session centered. Closing through the window manager now updates D-Bus
+  visibility and the idle timer.
+- Animated images pause when hidden and resume when shown again.
+- D-Bus activation uses the final installation prefix, including staged
+  packages. Disabling or uninstalling the previewer removes FlashView's
+  service file and preserves other installed preview providers.
 - Prevented Fit Window from upscaling low-resolution images above 100%; large
   images are still reduced to fit and explicit zoom can still enlarge them.
 - Fixed animated GIF files being displayed as a static first frame.
@@ -78,7 +91,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Fixed Space restarting a video instead of pausing and resuming it.
 - Fixed stale images remaining visible after a decode failure or empty-folder
   transition.
-- Fixed stale pixmaps after an image was replaced in place.
+- Fixed stale pixmaps after an image was replaced in place, including Linux
+  sync tools that preserve both file size and modification time.
 - Fixed corrupt or unreadable files silently leaving inconsistent status data.
 - Fixed fullscreen cursor and saved-toolbar state restoration.
 - Fixed toolbar buttons being laid out with 10 px above and clipped below the

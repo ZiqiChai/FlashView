@@ -128,6 +128,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
             this, [this] { m_directoryRefreshTimer->start(); });
     connect(m_fileSystemWatcher, &QFileSystemWatcher::fileChanged,
             this, [this](const QString &path) {
+        QPixmapCache::remove(MediaUtils::imageCacheKey(path));
+        ++m_preloadGeneration;
         QTimer::singleShot(180, this, [this, path] {
             if (m_currentIndex < 0 || m_currentIndex >= m_fileList.size())
                 return;
@@ -615,17 +617,24 @@ void MainWindow::openFile(const QString &filePath)
         return;
     }
 
-    m_currentDir = fi.absoluteDir();
-    updateFileList();
-    watchCurrentDirectory();
-
-    int idx = m_fileList.indexOf(fi.fileName());
-    if (idx >= 0) {
-        m_currentLoadedPath.clear();
-        loadFile(idx);
-    } else {
+    const QDir directory = fi.absoluteDir();
+    const QString hiddenName = fi.isHidden() ? fi.fileName() : QString();
+    const QStringList files = mediaFiles(directory, hiddenName);
+    const int idx = files.indexOf(fi.fileName());
+    if (idx < 0) {
         m_statusBar->showMessage(tr("The selected file is not readable"), 5000);
+        return;
     }
+    m_currentDir = directory;
+    m_explicitHiddenName = hiddenName;
+    m_fileList = files;
+    m_currentIndex = -1;
+    m_currentLoadedPath.clear();
+    m_thumbnailBar->setDirectory(directory.absolutePath(), files);
+    watchCurrentDirectory();
+    // An explicit open also refreshes files on volumes with coarse timestamps.
+    QPixmapCache::remove(MediaUtils::imageCacheKey(fi.absoluteFilePath()));
+    loadFile(idx);
 }
 
 void MainWindow::openDirectory(const QString &dirPath)
@@ -637,6 +646,7 @@ void MainWindow::openDirectory(const QString &dirPath)
     }
 
     m_currentDir = directory;
+    m_explicitHiddenName.clear();
     m_currentLoadedPath.clear();
     m_currentIndex = -1;
     updateFileList();
@@ -706,9 +716,18 @@ void MainWindow::onDeleteFile()
     if (m_currentIndex < 0 || m_currentIndex >= m_fileList.size())
         return;
 
-    const int deletedIndex = m_currentIndex;
-    const QString fileName = m_fileList[deletedIndex];
-    const QString filePath = m_currentDir.absoluteFilePath(fileName);
+    const QString fileName = m_fileList[m_currentIndex];
+    const QString filePath = m_currentLoadedPath;
+    const QString revision = m_currentFileRevision;
+    // A confirmation dialog runs a nested event loop: the directory watcher
+    // can change the selection or replace the file before the user answers.
+    const auto stillSelected = [&] {
+        return m_currentIndex >= 0 && m_currentIndex < m_fileList.size()
+            && m_currentDir.absoluteFilePath(m_fileList[m_currentIndex]) == filePath
+            && m_currentLoadedPath == filePath && MediaUtils::imageCacheKey(filePath) == revision;
+    };
+    if (m_currentDir.absoluteFilePath(fileName) != filePath)
+        return;
 
     if (m_confirmDelete
         && QMessageBox::question(
@@ -719,8 +738,9 @@ void MainWindow::onDeleteFile()
         return;
     }
 
-    // Release the file first: a playing video keeps its handle open, which
-    // makes the removal fail or leaves the player pointing at a ghost.
+    if (!stillSelected())
+        return;
+    // Stop playback before moving the file.
     m_videoPlayer->stop();
 
     QFile file(filePath);
@@ -732,7 +752,7 @@ void MainWindow::onDeleteFile()
                 tr("\"%1\" cannot be moved to the trash. Delete it permanently?")
                     .arg(fileName),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
-            != QMessageBox::Yes) {
+            != QMessageBox::Yes || !stillSelected()) {
             return;
         }
         if (!file.remove()) {
@@ -744,6 +764,7 @@ void MainWindow::onDeleteFile()
 
     // Update immediately rather than waiting for the folder watcher, so the
     // next file appears the moment the key is released.
+    const int deletedIndex = m_currentIndex;
     m_fileList.removeAt(deletedIndex);
     m_currentLoadedPath.clear();
     m_thumbnailBar->setDirectory(m_currentDir.absolutePath(), m_fileList);
@@ -878,11 +899,13 @@ void MainWindow::loadFile(int index)
 
     // Skip redundant reloads (e.g. clicking the already-open thumbnail):
     // just keep the thumbnail selection in sync and avoid a flicker.
-    if (filePath == m_currentLoadedPath) {
+    const QString revision = MediaUtils::imageCacheKey(filePath);
+    if (filePath == m_currentLoadedPath && revision == m_currentFileRevision) {
         m_thumbnailBar->setCurrentIndex(index);
         return;
     }
     m_currentLoadedPath = filePath;
+    m_currentFileRevision = revision;
 
     if (isVideoFile(m_fileList[index])) {
         m_stackedWidget->setCurrentIndex(1);
@@ -929,11 +952,12 @@ void MainWindow::preloadNeighbors()
         PreloadResult results;
         results.reserve(paths.size());
         for (const QString &path : paths) {
+            const QString cacheKey = MediaUtils::imageCacheKey(path);
             QImageReader reader(path);
             reader.setAutoTransform(true);
             QImage image = reader.read();
             if (!image.isNull())
-                results.append({MediaUtils::imageCacheKey(path), image});
+                results.append({cacheKey, image});
         }
         return results;
     });
@@ -951,21 +975,29 @@ void MainWindow::preloadNeighbors()
     watcher->setFuture(future);
 }
 
+QStringList MainWindow::mediaFiles(const QDir &directory, const QString &explicitHiddenName) const
+{
+    QStringList entries = QDir(directory.absolutePath()).entryList(
+        QDir::Files | QDir::Readable, QDir::NoSort);
+    if (!explicitHiddenName.isEmpty()) {
+        const QFileInfo hidden(directory, explicitHiddenName);
+        if (hidden.isFile() && hidden.isReadable() && !entries.contains(explicitHiddenName))
+            entries.append(explicitHiddenName);
+    }
+    QStringList files;
+    files.reserve(entries.size());
+    for (const QString &entry : entries) {
+        if (MediaUtils::isSupportedFile(directory.absoluteFilePath(entry)))
+            files.append(entry);
+    }
+    MediaUtils::sortFiles(directory, files,
+                          MediaUtils::sortKeyFromInt(m_sortKey), m_sortDescending);
+    return files;
+}
+
 void MainWindow::updateFileList()
 {
-    m_currentDir.setNameFilters({QStringLiteral("*")});
-    m_currentDir.setSorting(QDir::NoSort);
-    m_currentDir.setFilter(QDir::Files | QDir::Readable);
-
-    const QStringList entries = m_currentDir.entryList();
-    m_fileList.clear();
-    m_fileList.reserve(entries.size());
-    for (const QString &entry : entries) {
-        if (MediaUtils::isSupportedFile(m_currentDir.absoluteFilePath(entry)))
-            m_fileList.append(entry);
-    }
-    MediaUtils::sortFiles(m_currentDir, m_fileList,
-                          MediaUtils::sortKeyFromInt(m_sortKey), m_sortDescending);
+    m_fileList = mediaFiles(m_currentDir, m_explicitHiddenName);
     m_thumbnailBar->setDirectory(m_currentDir.absolutePath(), m_fileList);
 }
 
@@ -975,24 +1007,8 @@ void MainWindow::applySortOrder(int sortKey, bool descending, bool persist)
     m_sortDescending = descending;
     updateSortActions();
 
-    if (!m_fileList.isEmpty()) {
-        // Reordering must not change which file is on screen, only its place
-        // in the sequence.
-        const QString currentName =
-            m_currentIndex >= 0 && m_currentIndex < m_fileList.size()
-            ? m_fileList[m_currentIndex] : QString();
-        updateFileList();
-        const int preservedIndex = m_fileList.indexOf(currentName);
-        if (preservedIndex >= 0) {
-            m_currentIndex = preservedIndex;
-            m_thumbnailBar->setCurrentIndex(preservedIndex);
-            updateStatusBar();
-            updateActions();
-        } else {
-            m_currentLoadedPath.clear();
-            loadFile(qBound(0, m_currentIndex, m_fileList.size() - 1));
-        }
-    }
+    if (!m_fileList.isEmpty())
+        refreshDirectoryContents();
 
     if (persist)
         saveSettings();
@@ -1023,11 +1039,17 @@ void MainWindow::refreshDirectoryContents()
 
     const int preservedIndex = m_fileList.indexOf(previousName);
     if (preservedIndex >= 0) {
+        const QString path = m_currentDir.absoluteFilePath(previousName);
+        if (m_currentLoadedPath != path
+            || m_currentFileRevision != MediaUtils::imageCacheKey(path)) {
+            loadFile(preservedIndex);
+            return;
+        }
         m_currentIndex = preservedIndex;
         m_thumbnailBar->setCurrentIndex(preservedIndex);
         updateStatusBar();
         updateActions();
-        watchCurrentFile(m_currentDir.absoluteFilePath(previousName));
+        watchCurrentFile(path);
         return;
     }
 

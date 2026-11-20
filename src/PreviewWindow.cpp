@@ -7,6 +7,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QCursor>
 #include <QDesktopServices>
 #include <QFileInfo>
@@ -228,7 +229,11 @@ bool PreviewWindow::showsMedia() const
 
 void PreviewWindow::resizeToContent(const QSize &content)
 {
-    const QScreen *screen = m_foreignParent ? m_foreignParent->screen() : nullptr;
+    if (m_lastPlacement && pos() != *m_lastPlacement)
+        m_userPosition = pos();
+    const QScreen *screen = m_userPosition ? this->screen() : nullptr;
+    if (!screen && m_foreignParent)
+        screen = m_foreignParent->screen();
     if (!screen)
         screen = QGuiApplication::screenAt(QCursor::pos());
     if (!screen)
@@ -247,9 +252,16 @@ void PreviewWindow::resizeToContent(const QSize &content)
         media.scale(bounds, Qt::KeepAspectRatio);
     media = media.expandedTo(QSize(480, 320));
 
-    const QSize target(media.width(), media.height() + kHeaderHeight);
-    setGeometry(QRect(available.center() - QPoint(target.width() / 2, target.height() / 2),
-                      target));
+    const QSize target = QSize(media.width(), media.height() + kHeaderHeight)
+                             .boundedTo(available.size());
+    QPoint topLeft = m_userPosition.value_or(
+        available.center() - QPoint(target.width() / 2, target.height() / 2));
+    // Keep the original drag position for smaller files. A larger preview
+    // only moves as far as needed to keep its controls on the current screen.
+    topLeft.setX(qBound(available.left(), topLeft.x(), available.right() - target.width() + 1));
+    topLeft.setY(qBound(available.top(), topLeft.y(), available.bottom() - target.height() + 1));
+    setGeometry(QRect(topLeft, target));
+    m_lastPlacement = pos();
 }
 
 void PreviewWindow::applyTransientParent(const QString &handle)
@@ -320,10 +332,20 @@ void PreviewWindow::keyPressEvent(QKeyEvent *event)
     QWidget::keyPressEvent(event);
 }
 
+void PreviewWindow::closeEvent(QCloseEvent *event)
+{
+    QWidget::closeEvent(event);
+    emit closeRequested();
+}
+
 void PreviewWindow::hideEvent(QHideEvent *event)
 {
     // Audio must not outlive a dismissed preview.
     m_videoPlayer->stop();
+    // Window placement is session-local: a later Quick Look session starts
+    // from the normal centered placement instead of persisting user geometry.
+    m_lastPlacement.reset();
+    m_userPosition.reset();
     QWidget::hideEvent(event);
 }
 

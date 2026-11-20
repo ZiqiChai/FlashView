@@ -52,8 +52,6 @@ jobs:
 
       - name: Test install (staged)
         run: |
-          cmake --install build --prefix "$PWD/stage"
-          test -x stage/bin/flashview
-          test -f stage/share/applications/flashview.desktop
-          test -f stage/share/icons/hicolor/scalable/apps/flashview.svg
-          echo "Install layout OK."
+          cmake -S . -B build-plain -G Ninja -DBUILD_TESTING=OFF -DFLASHVIEW_ENABLE_PREVIEWER=OFF
+          cmake --build build-plain --parallel
+          bash tests/previewer-install.sh build build-plain

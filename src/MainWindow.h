@@ -60,6 +60,7 @@ private:
     void saveSettings();
     void applyTheme();
     void loadFile(int index);
+    QStringList mediaFiles(const QDir &directory, const QString &explicitHiddenName) const;
     void updateFileList();
     void updateStatusBar();
     void preloadNeighbors();
@@ -118,9 +119,11 @@ private:
 
     // State
     QDir m_currentDir;
+    QString m_explicitHiddenName; // include only the hidden file opened explicitly
     QStringList m_fileList;
     int m_currentIndex = -1;
     QString m_currentLoadedPath;   // guards against redundant reloads
+    QString m_currentFileRevision;
     QTimer *m_preloadTimer = nullptr; // debounced neighbour preloading
     quint64 m_preloadGeneration = 0;
     QTimer *m_idleCursorTimer = nullptr; // fullscreen idle cursor hide

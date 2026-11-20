@@ -1,3 +1,4 @@
+# Installed by FlashView
 [D-BUS Service]
 Name=org.gnome.NautilusPreviewer
-Exec=@FLASHVIEW_PREVIEWER_EXEC@ --previewer
+Exec='@FLASHVIEW_PREVIEWER_EXEC@' --previewer

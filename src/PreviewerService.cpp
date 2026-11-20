@@ -44,6 +44,7 @@ void PreviewerService::setIdleTimeoutMinutes(int minutes)
 {
     if (minutes <= 0) {
         m_idleTimer->stop();
+        m_idleTimer->setInterval(0);
         return;
     }
     m_idleTimer->setInterval(minutes * 60 * 1000);

@@ -122,15 +122,10 @@ install(FILES flashview.desktop
 install(FILES resources/icons/flashview.svg
     DESTINATION share/icons/hicolor/scalable/apps)
 
-# D-Bus activation for the preview service. The file manager starts FlashView
-# through this file the first time a preview is requested.
-if(FLASHVIEW_PREVIEWER)
-    set(FLASHVIEW_PREVIEWER_EXEC "${CMAKE_INSTALL_FULL_BINDIR}/flashview")
-    configure_file(resources/org.gnome.NautilusPreviewer.service.in
-        "${CMAKE_CURRENT_BINARY_DIR}/org.gnome.NautilusPreviewer.service" @ONLY)
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/org.gnome.NautilusPreviewer.service"
-        DESTINATION share/dbus-1/services)
-endif()
+# Resolve the final prefix after cmake --install has processed --prefix.
+# The disabled build also runs this rule to retire a previous installation.
+install(CODE "set(FLASHVIEW_INSTALL_PREVIEWER ${FLASHVIEW_PREVIEWER})")
+install(SCRIPT scripts/install-previewer.cmake)
 
 include(CTest)
 if(BUILD_TESTING)

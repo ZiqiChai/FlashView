@@ -3,6 +3,7 @@
 
 #include <QPointer>
 #include <QWidget>
+#include <optional>
 
 class QLabel;
 class QPushButton;
@@ -44,6 +45,7 @@ signals:
 protected:
     void paintEvent(QPaintEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
 
@@ -66,6 +68,8 @@ private:
     QString m_currentFile;
     QString m_parentHandle;
     QPointer<QWindow> m_foreignParent; // file-manager window we are transient to
+    std::optional<QPoint> m_lastPlacement;
+    std::optional<QPoint> m_userPosition;
     QPoint m_dragOrigin;
     bool m_dragging = false;
 };

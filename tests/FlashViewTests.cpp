@@ -12,13 +12,16 @@
 #include <QListView>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMessageBox>
 #include <QMovie>
 #include <QPainter>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QWheelEvent>
@@ -30,6 +33,7 @@
 #include <QDBusConnection>
 #include <QDBusInterface>
 #include <QDBusReply>
+#include <QScreen>
 #include <QUrl>
 
 // Captures the D-Bus signal the preview sends back to the file manager.
@@ -49,6 +53,9 @@ class FlashViewTests : public QObject
 {
     Q_OBJECT
 
+public:
+    static void initMain();
+
 private slots:
     void initTestCase();
     void recognizesFormatsAndUsesNaturalOrder();
@@ -59,10 +66,15 @@ private slots:
     void wheelZoomSettingWorksInsideTheViewer();
     void thumbnailsLoadProgressively();
     void mainWindowTracksFolderChanges();
+    void explicitlyOpenedHiddenFileIsTheDeleteTarget();
+    void deleteConfirmationPreservesAReplacementFile();
+    void reloadsChangedPixelsWithPreservedSizeAndTime();
     void browsingOrderFollowsTheChosenSortKey();
     void deleteKeyRemovesTheFileAndShowsTheNextOne();
     void toolbarActionsHaveClearVisualSemantics();
 #ifdef FLASHVIEW_HAVE_PREVIEWER
+    void previewWindowKeepsUserPositionAcrossFiles();
+    void previewServiceFollowsWindowManagerClose();
     void previewServiceAnswersTheFileManager();
     void previewServiceDegradesInsteadOfFailing();
 #endif
@@ -71,6 +83,16 @@ private slots:
 private:
     QTemporaryDir m_settingsDirectory;
 };
+
+void FlashViewTests::initMain()
+{
+    // QTest calls this before QApplication, including when a single test is
+    // run directly. On Linux, Qt uses a volume-level trash for files outside
+    // the home filesystem, even when XDG_DATA_HOME is on that volume.
+    static QTemporaryDir data(QDir::homePath() + QStringLiteral("/.flashview-test-data-XXXXXX"));
+    if (!data.isValid() || !qputenv("XDG_DATA_HOME", QFile::encodeName(data.path())))
+        qFatal("Could not create a private data directory for the tests");
+}
 
 void FlashViewTests::initTestCase()
 {
@@ -160,9 +182,20 @@ void FlashViewTests::animatedGifAdvancesFrames()
     auto *movie = viewer.findChild<QMovie *>();
     QVERIFY(movie);
     QVERIFY(movie->isValid());
+    QCOMPARE(movie->state(), QMovie::Paused);
+    viewer.show();
     QTRY_VERIFY_WITH_TIMEOUT(movie->currentFrameNumber() >= 1, 1000);
     QVERIFY(viewer.hasImage());
     QCOMPARE(viewer.imageSize(), QSize(1, 1));
+
+    viewer.hide();
+    QCOMPARE(movie->state(), QMovie::Paused);
+    const int hiddenFrame = movie->currentFrameNumber();
+    QTest::qWait(125);
+    QCOMPARE(movie->currentFrameNumber(), hiddenFrame);
+    viewer.show();
+    QCOMPARE(movie->state(), QMovie::Running);
+    QTRY_VERIFY_WITH_TIMEOUT(movie->currentFrameNumber() != hiddenFrame, 1000);
 }
 
 void FlashViewTests::fitToWindowNeverUpscalesSmallImages()
@@ -326,6 +359,113 @@ void FlashViewTests::mainWindowTracksFolderChanges()
     QCOMPARE(thumbnailBar->currentIndex(), -1);
 }
 
+void FlashViewTests::explicitlyOpenedHiddenFileIsTheDeleteTarget()
+{
+    QTemporaryDir directory(QDir(qEnvironmentVariable("XDG_DATA_HOME")).filePath("media-XXXXXX"));
+    QVERIFY(directory.isValid());
+    QDir root(directory.path());
+    QVERIFY(root.mkdir("other"));
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::cyan);
+    const QString previous = root.filePath("previous.png");
+    const QString selected = root.filePath("other/.selected.png");
+    const QString neighbor = root.filePath("other/neighbor.png");
+    const QString unrelated = root.filePath("other/.unrelated.png");
+    for (const QString &path : {previous, selected, neighbor, unrelated})
+        QVERIFY(image.save(path));
+
+    MainWindow window;
+    window.openFile(previous);
+    window.openFile(selected);
+    auto *viewer = window.findChild<ImageViewer *>();
+    auto *thumbnails = window.findChild<QListView *>();
+    QVERIFY(viewer && thumbnails);
+    QCOMPARE(viewer->currentFile(), selected);
+    QCOMPARE(thumbnails->model()->rowCount(), 2);
+    QCOMPARE(thumbnails->currentIndex().data().toString(), QStringLiteral(".selected.png"));
+
+    window.openFile(root.filePath("missing.png"));
+    QCOMPARE(viewer->currentFile(), selected);
+    QVERIFY(QMetaObject::invokeMethod(&window, "onDeleteFile"));
+    QVERIFY(!QFile::exists(selected));
+    QVERIFY(QFile::exists(previous) && QFile::exists(neighbor) && QFile::exists(unrelated));
+    QCOMPARE(viewer->currentFile(), neighbor);
+    window.openDirectory(root.filePath("other"));
+    QCOMPARE(thumbnails->model()->rowCount(), 1);
+}
+
+void FlashViewTests::deleteConfirmationPreservesAReplacementFile()
+{
+    QTemporaryDir directory(QDir(qEnvironmentVariable("XDG_DATA_HOME")).filePath("media-XXXXXX"));
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath("photo.bmp");
+    QImage image(16, 16, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(path));
+
+    QSettings().setValue("confirmDelete", true);
+    MainWindow window;
+    QSettings().remove("confirmDelete");
+    window.openFile(path);
+    bool replaced = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto *confirmation = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+        if (!confirmation)
+            return;
+        QSaveFile replacement(path);
+        image.fill(Qt::blue);
+        replaced = replacement.open(QIODevice::WriteOnly)
+            && image.save(&replacement, "BMP") && replacement.commit();
+        confirmation->button(QMessageBox::Yes)->click();
+    });
+    QVERIFY(QMetaObject::invokeMethod(&window, "onDeleteFile"));
+    QVERIFY(replaced);
+    QVERIFY(QFile::exists(path));
+    QCOMPARE(QImage(path).pixelColor(0, 0), QColor(Qt::blue));
+}
+
+void FlashViewTests::reloadsChangedPixelsWithPreservedSizeAndTime()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    const QString path = directory.filePath("sync.bmp");
+    const QDateTime stamp(QDate(2024, 5, 1), QTime(12, 0), Qt::UTC);
+    auto overwrite = [&](Qt::GlobalColor color) {
+        QFile file(path);
+        QImage image(48, 36, QImage::Format_RGB32);
+        image.fill(color);
+        return file.open(QIODevice::WriteOnly | QIODevice::Truncate)
+            && image.save(&file, "BMP") && file.flush()
+            && file.setFileTime(stamp, QFileDevice::FileModificationTime);
+    };
+    QVERIFY(overwrite(Qt::red));
+    const qint64 originalSize = QFileInfo(path).size();
+    MainWindow window;
+    window.openFile(path);
+    auto *viewer = window.findChild<ImageViewer *>();
+    QVERIFY(viewer && viewer->hasImage());
+    auto displayedPixel = [&] {
+        const auto items = viewer->scene()->items();
+        auto *pixmap = items.isEmpty() ? nullptr : qgraphicsitem_cast<QGraphicsPixmapItem *>(items.first());
+        return pixmap ? pixmap->pixmap().toImage().pixelColor(0, 0) : QColor();
+    };
+    QCOMPARE(displayedPixel(), QColor(Qt::red));
+    QVERIFY(overwrite(Qt::blue));
+    QCOMPARE(QFileInfo(path).size(), originalSize);
+    QCOMPARE(QFileInfo(path).lastModified(), stamp);
+    QTRY_COMPARE_WITH_TIMEOUT(displayedPixel(), QColor(Qt::blue), 3000);
+
+    // After switching away, the previous file has no file watcher. Opening
+    // it again must also invalidate a cached image with a preserved mtime.
+    const QString neighbor = directory.filePath("neighbor.bmp");
+    QVERIFY(QFile::copy(path, neighbor));
+    window.openFile(neighbor);
+    QCOMPARE(viewer->currentFile(), neighbor);
+    QVERIFY(overwrite(Qt::green));
+    window.openFile(path);
+    QCOMPARE(displayedPixel(), QColor(Qt::green));
+}
+
 void FlashViewTests::browsingOrderFollowsTheChosenSortKey()
 {
     QTemporaryDir directory;
@@ -397,21 +537,27 @@ void FlashViewTests::browsingOrderFollowsTheChosenSortKey()
 
 void FlashViewTests::deleteKeyRemovesTheFileAndShowsTheNextOne()
 {
-    // The trash lives on the home volume; prefer a folder there so deleting
-    // does not fall back to a confirmation this test cannot answer.
-    QTemporaryDir homeDirectory(QDir::homePath() + QStringLiteral("/flashview-test-"));
-    QTemporaryDir tempDirectory;
-    QTemporaryDir &directory =
-        homeDirectory.isValid() ? homeDirectory : tempDirectory;
+    const QDir data(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+    QCOMPARE(data.absolutePath(), QFile::decodeName(qgetenv("XDG_DATA_HOME")));
+    QTemporaryDir directory(data.filePath(QStringLiteral("media-XXXXXX")));
     QVERIFY(directory.isValid());
 
-    QFile probe(directory.filePath(QStringLiteral("probe.bin")));
-    QVERIFY(probe.open(QIODevice::WriteOnly));
-    probe.write("probe");
-    probe.close();
-    if (!probe.moveToTrash())
+    // Seed a real name collision and preserve both the old data and its
+    // restore metadata. The private data directory cleans up all trash items.
+    const QByteArray original("previously trashed file");
+    QFile previous(directory.filePath(QStringLiteral("one.png")));
+    QVERIFY(previous.open(QIODevice::WriteOnly));
+    QCOMPARE(previous.write(original), original.size());
+    previous.close();
+    if (!previous.moveToTrash())
         QSKIP("This filesystem offers no trash folder");
-    QFile::remove(probe.fileName());
+    const QFileInfo trashed(previous.fileName());
+    QCOMPARE(trashed.absolutePath(), data.filePath(QStringLiteral("Trash/files")));
+    QFile restoreInfo(data.filePath(QStringLiteral("Trash/info/%1.trashinfo").arg(trashed.fileName())));
+    QVERIFY(restoreInfo.open(QIODevice::ReadOnly));
+    const QByteArray originalInfo = restoreInfo.readAll();
+    QVERIFY(!originalInfo.isEmpty());
+    restoreInfo.close();
 
     QImage image(48, 36, QImage::Format_RGB32);
     image.fill(QColor(74, 128, 224));
@@ -450,14 +596,10 @@ void FlashViewTests::deleteKeyRemovesTheFileAndShowsTheNextOne()
     QCOMPARE(thumbnailBar->currentIndex(), -1);
     QVERIFY(!deleteAction->isEnabled());
 
-    // Leave the user's trash as clean as the test found it.
-    const QString trash = QStandardPaths::writableLocation(
-        QStandardPaths::GenericDataLocation) + QStringLiteral("/Trash");
-    for (const QString &name : names) {
-        QFile::remove(trash + QStringLiteral("/files/") + name);
-        QFile::remove(trash + QStringLiteral("/info/") + name
-                      + QStringLiteral(".trashinfo"));
-    }
+    QVERIFY(previous.open(QIODevice::ReadOnly));
+    QCOMPARE(previous.readAll(), original);
+    QVERIFY(restoreInfo.open(QIODevice::ReadOnly));
+    QCOMPARE(restoreInfo.readAll(), originalInfo);
     settings.remove("confirmDelete");
     settings.sync();
 }
@@ -510,6 +652,81 @@ void FlashViewTests::toolbarActionsHaveClearVisualSemantics()
 }
 
 #ifdef FLASHVIEW_HAVE_PREVIEWER
+void FlashViewTests::previewWindowKeepsUserPositionAcrossFiles()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+
+    QImage image(320, 240, QImage::Format_RGB32);
+    image.fill(QColor(74, 128, 224));
+    const QString firstPath = directory.filePath(QStringLiteral("first.png"));
+    const QString secondPath = directory.filePath(QStringLiteral("second.png"));
+    QVERIFY(image.save(firstPath));
+    QVERIFY(image.save(secondPath));
+
+    PreviewWindow window;
+    QVERIFY(window.showFile(firstPath));
+    window.show();
+    QApplication::processEvents();
+
+    window.move(QPoint(123, 157));
+    QApplication::processEvents();
+    const QPoint userPosition = window.pos();
+
+    QVERIFY(window.showFile(secondPath));
+    QApplication::processEvents();
+    QCOMPARE(window.pos(), userPosition);
+
+    const QRect screen = window.screen()->availableGeometry();
+    const QPoint atEdge(screen.right() - window.width() + 1,
+                        screen.bottom() - window.height() + 1);
+    window.move(atEdge);
+    QApplication::processEvents();
+    QImage wide(1600, 1000, QImage::Format_RGB32);
+    wide.fill(Qt::darkBlue);
+    const QString widePath = directory.filePath(QStringLiteral("wide.png"));
+    QVERIFY(wide.save(widePath));
+    QVERIFY(window.showFile(widePath));
+    QVERIFY(screen.contains(window.geometry()));
+    QCOMPARE(window.geometry().bottomRight(), screen.bottomRight());
+
+    QVERIFY(window.showFile(firstPath));
+    QCOMPARE(window.pos(), atEdge);
+    window.hide();
+    QVERIFY(window.showFile(firstPath));
+    QCOMPARE(window.pos(), screen.center() - QPoint(window.width() / 2, window.height() / 2));
+}
+
+void FlashViewTests::previewServiceFollowsWindowManagerClose()
+{
+    QTemporaryDir directory;
+    QVERIFY(directory.isValid());
+    QImage image(32, 32, QImage::Format_RGB32);
+    image.fill(Qt::blue);
+    const QString path = directory.filePath(QStringLiteral("preview.png"));
+    QVERIFY(image.save(path));
+
+    PreviewerService service;
+    auto *idleTimer = service.findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly);
+    QVERIFY(idleTimer);
+    service.showFile(path, QString(), true);
+    PreviewWindow *window = service.previewWindow();
+    QVERIFY(window);
+    QVERIFY(service.isVisible());
+    QVERIFY(!idleTimer->isActive());
+    QVERIFY(window->close());
+    QVERIFY(!window->isVisible());
+    QVERIFY(!service.isVisible());
+    QVERIFY(idleTimer->isActive());
+
+    service.setIdleTimeoutMinutes(0);
+    service.showFile(path, QString(), true);
+    QVERIFY(window->isVisible());
+    QVERIFY(service.isVisible());
+    service.closePreview();
+    QVERIFY(!idleTimer->isActive());
+}
+
 void FlashViewTests::previewServiceAnswersTheFileManager()
 {
     QDBusConnection bus = QDBusConnection::sessionBus();
@@ -552,6 +769,14 @@ void FlashViewTests::previewServiceAnswersTheFileManager()
     QTRY_VERIFY(window->isVisible());
     QCOMPARE(window->currentFile(), imagePath);
     QVERIFY(window->showsMedia());
+    QCOMPARE(previewer.property("Visible").toBool(), true);
+
+    QVERIFY(window->close());
+    QCOMPARE(previewer.property("Visible").toBool(), false);
+    QDBusReply<void> reopened = previewer.call(QStringLiteral("ShowFile"), uri,
+                                              QString(), true);
+    QVERIFY2(reopened.isValid(), qPrintable(reopened.error().message()));
+    QVERIFY(window->isVisible());
     QCOMPARE(previewer.property("Visible").toBool(), true);
 
     // Arrow keys hand the browsing order back to the file manager instead of

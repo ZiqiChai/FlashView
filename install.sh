@@ -58,7 +58,8 @@ if [[ $UNINSTALL -eq 1 ]]; then
     $SUDO rm -f "$INSTALL_PREFIX/bin/flashview"
     $SUDO rm -f "$INSTALL_PREFIX/share/applications/flashview.desktop"
     $SUDO rm -f "$INSTALL_PREFIX/share/icons/hicolor/scalable/apps/flashview.svg"
-    $SUDO rm -f "$INSTALL_PREFIX/share/dbus-1/services/org.gnome.NautilusPreviewer.service"
+    $SUDO cmake "-DCMAKE_INSTALL_PREFIX=$INSTALL_PREFIX" -DFLASHVIEW_INSTALL_PREVIEWER=OFF \
+        -P "$SCRIPT_DIR/scripts/install-previewer.cmake"
     $SUDO update-desktop-database "$INSTALL_PREFIX/share/applications" 2>/dev/null || true
     echo "Done."
     exit 0
@@ -90,7 +91,10 @@ $SUDO gtk-update-icon-cache "$INSTALL_PREFIX/share/icons/hicolor/" 2>/dev/null |
 echo "  Done."
 
 PREVIEWER_SERVICE="$INSTALL_PREFIX/share/dbus-1/services/org.gnome.NautilusPreviewer.service"
-if [[ -f "$PREVIEWER_SERVICE" ]]; then
+previewer_installed=0
+if [[ -f "$PREVIEWER_SERVICE" && ! -L "$PREVIEWER_SERVICE" ]] &&
+    grep -Fxq '# Installed by FlashView' "$PREVIEWER_SERVICE"; then
+    previewer_installed=1
     # The session bus belongs to the desktop user, not to root under sudo.
     AS_USER=""
     [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]] && AS_USER="sudo -u $SUDO_USER"
@@ -111,7 +115,7 @@ echo ""
 echo "FlashView has been installed!"
 echo "  - Run: flashview [file_or_directory]"
 echo "  - Or find it in your application menu"
-if [[ -f "$PREVIEWER_SERVICE" ]]; then
+if [[ "$previewer_installed" == 1 ]]; then
     echo "  - In GNOME Files, select an image or video and press Space"
 fi
 echo ""

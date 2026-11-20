@@ -115,6 +115,8 @@ bool ImageViewer::loadImage(const QString &filePath)
                 scene()->setSceneRect(m_pixmapItem->boundingRect());
         });
         m_movie->start();
+        if (!isVisible())
+            m_movie->setPaused(true);
     }
 
     m_currentFile = filePath;
@@ -369,6 +371,20 @@ void ImageViewer::mouseDoubleClickEvent(QMouseEvent *event)
         return;
     }
     QGraphicsView::mouseDoubleClickEvent(event);
+}
+
+void ImageViewer::hideEvent(QHideEvent *event)
+{
+    if (m_movie && m_movie->state() == QMovie::Running)
+        m_movie->setPaused(true);
+    QGraphicsView::hideEvent(event);
+}
+
+void ImageViewer::showEvent(QShowEvent *event)
+{
+    QGraphicsView::showEvent(event);
+    if (m_movie && m_movie->state() == QMovie::Paused)
+        m_movie->setPaused(false);
 }
 
 void ImageViewer::resizeEvent(QResizeEvent *event)
