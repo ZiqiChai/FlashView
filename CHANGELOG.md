@@ -70,6 +70,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Resized images are drawn on whole device pixels at every display scale,
+  rotation and scroll position, instead of being blurred by a second
+  interpolation. Moving to a display with another scale renders them again.
+- Quick Look and Fit to Window use the full view. A hidden 2 px margin shrank
+  images that already fit to about 99%, which made text blurry.
+- Images above 24 megapixels receive high-quality downscaling instead of
+  showing jagged edges and broken thin lines.
+- SVG drawings are rendered again for the current zoom, up to 16 megapixels,
+  and are no longer mistaken for pixel art.
 - Shortcuts keep working in fullscreen; hiding the menu bar and toolbar used to
   disable the arrow keys, zoom, Delete and F11. `T` temporarily shows the
   thumbnail bar there without changing the saved preference.

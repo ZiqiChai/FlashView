@@ -11,6 +11,7 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QImageReader>
 #include <QListView>
 #include <QMenu>
 #include <QMenuBar>
@@ -19,6 +20,7 @@
 #include <QPainter>
 #include <QProcess>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QStandardPaths>
@@ -84,7 +86,12 @@ private slots:
     void ambiguousVideoSuffixesAreCheckedByContent();
     void folderRefreshKeepsExistingThumbnails();
     void closingAfterVideoPlaybackIsClean();
+    void imagesRenderAtDeviceResolution_data();
+    void imagesRenderAtDeviceResolution();
+    void svgZoomRendersAtDeviceResolution();
+    void fittingUsesTheWholeViewWithoutScrollBars();
 #ifdef FLASHVIEW_HAVE_PREVIEWER
+    void previewShowsFittingImagesUnscaled();
     void previewWindowKeepsUserPositionAcrossFiles();
     void previewServiceFollowsWindowManagerClose();
     void previewServiceAnswersTheFileManager();
@@ -841,6 +848,154 @@ void FlashViewTests::folderRefreshKeepsExistingThumbnails()
     QTRY_VERIFY(ready(1));
 }
 
+// Fine lines and slanted edges reveal both a second interpolation (blur) and
+// skipped source pixels (aliasing).
+static QImage detailedImage(const QSize &size)
+{
+    QImage image(size, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QPainter painter(&image);
+    painter.setPen(QPen(Qt::black, qMax(1, size.width() / 900)));
+    for (int x = -size.height(); x < size.width(); x += qMax(5, size.width() / 90))
+        painter.drawLine(x, 0, x + size.height() / 3, size.height());
+    for (int y = 0; y < size.height(); y += qMax(7, size.height() / 60))
+        painter.drawLine(0, y, size.width(), y);
+    return image;
+}
+
+// Whether the centre of the viewport shows exactly the expected device pixels.
+// Only the whole-pixel position is free; blur or aliasing cannot match.
+static bool showsPixels(const ImageViewer &viewer, const QImage &expected)
+{
+    const QImage shown = viewer.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB32);
+    const QImage wanted = expected.convertToFormat(QImage::Format_RGB32);
+    const QSize area(qMin(240, wanted.width() - 8), qMin(160, wanted.height() - 8));
+    const QPoint from((wanted.width() - area.width()) / 2, (wanted.height() - area.height()) / 2);
+    const QPoint base((shown.width() - wanted.width()) / 2, (shown.height() - wanted.height()) / 2);
+    auto matches = [&](const QPoint &offset) {
+        for (int y = 0; y < area.height(); ++y) {
+            for (int x = 0; x < area.width(); ++x) {
+                const QPoint source = from + QPoint(x, y);
+                const QPoint target = source + base + offset;
+                if (!shown.rect().contains(target))
+                    return false;
+                if (qAbs(qGray(shown.pixel(target)) - qGray(wanted.pixel(source))) > 2)
+                    return false;
+            }
+        }
+        return true;
+    };
+    for (int dy = -3; dy <= 3; ++dy) {
+        for (int dx = -3; dx <= 3; ++dx) {
+            if (matches(QPoint(dx, dy)))
+                return true;
+        }
+    }
+    return false;
+}
+
+void FlashViewTests::imagesRenderAtDeviceResolution_data()
+{
+    QTest::addColumn<QSize>("imageSize");
+    QTest::addColumn<QSize>("viewSize");
+    QTest::addColumn<bool>("rotated");
+    QTest::newRow("12 MP") << QSize(4000, 3000) << QSize(900, 600) << false;
+    QTest::newRow("12 MP, odd view") << QSize(4000, 3000) << QSize(901, 577) << false;
+    QTest::newRow("portrait") << QSize(3000, 4000) << QSize(901, 601) << false;
+    QTest::newRow("rotated") << QSize(4000, 3000) << QSize(901, 577) << true;
+    QTest::newRow("nearly actual size") << QSize(960, 500) << QSize(901, 577) << false;
+    QTest::newRow("small, not scaled") << QSize(301, 201) << QSize(900, 600) << false;
+    QTest::newRow("48 MP") << QSize(8000, 6000) << QSize(900, 600) << false;
+}
+
+void FlashViewTests::imagesRenderAtDeviceResolution()
+{
+    QFETCH(QSize, imageSize);
+    QFETCH(QSize, viewSize);
+    QFETCH(bool, rotated);
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("detail.bmp"));
+    const QImage source = detailedImage(imageSize);
+    QVERIFY(source.save(path));
+
+    ImageViewer viewer;
+    viewer.setInterpolationMode(ImageViewer::InterpolationMode::Smooth);
+    viewer.resize(viewSize);
+    viewer.show();
+    QVERIFY(viewer.loadImage(path));
+    if (rotated)
+        viewer.rotateRight();
+    QTest::qWait(250); // the fade and the first fit have finished
+
+    const double scale = viewer.currentScale() * viewer.viewport()->devicePixelRatioF();
+    QImage expected = source.scaled(qRound(imageSize.width() * scale),
+                                    qRound(imageSize.height() * scale),
+                                    Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    if (rotated)
+        expected = expected.transformed(QTransform().rotate(90));
+    QTRY_VERIFY_WITH_TIMEOUT(showsPixels(viewer, expected), 6000);
+    QCOMPARE(viewer.imageSize(), imageSize);
+}
+
+void FlashViewTests::svgZoomRendersAtDeviceResolution()
+{
+    if (!QImageReader::supportedImageFormats().contains("svg"))
+        QSKIP("The Qt SVG image plugin is not installed");
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("drawing.svg"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("<svg xmlns='http://www.w3.org/2000/svg' width='200' height='140'>"
+               "<rect width='200' height='140' fill='white'/>"
+               "<g stroke='black' fill='none'><circle cx='100' cy='70' r='30'/>"
+               "<path d='M0 0L200 140M0 140L200 0M90 0V140'/></g></svg>");
+    file.close();
+
+    // The default mode must not mistake a simple drawing for pixel art.
+    ImageViewer viewer;
+    viewer.resize(900, 600);
+    viewer.show();
+    QVERIFY(viewer.loadImage(path));
+    QTest::qWait(250);
+    for (int step = 0; step < 6; ++step) {
+        viewer.zoomIn();
+        QTest::qWait(200);
+    }
+    QVERIFY(viewer.currentScale() > 3.5);
+
+    const double scale = viewer.currentScale() * viewer.viewport()->devicePixelRatioF();
+    QImageReader reader(path);
+    reader.setScaledSize(QSize(qRound(200 * scale), qRound(140 * scale)));
+    const QImage expected = reader.read(); // QTRY evaluates its argument repeatedly
+    QVERIFY(!expected.isNull());
+    QTRY_VERIFY_WITH_TIMEOUT(showsPixels(viewer, expected), 6000);
+    QCOMPARE(viewer.imageSize(), QSize(200, 140));
+}
+
+void FlashViewTests::fittingUsesTheWholeViewWithoutScrollBars()
+{
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("fit.bmp"));
+    ImageViewer viewer;
+    viewer.show();
+    for (const QSize &imageSize : {QSize(500, 340), QSize(1501, 1003), QSize(333, 2000)}) {
+        QVERIFY(detailedImage(imageSize).save(path));
+        for (const QSize &viewSize : {QSize(500, 340), QSize(499, 341), QSize(701, 467)}) {
+            viewer.resize(viewSize);
+            QVERIFY(viewer.loadImage(path));
+            QTest::qWait(20);
+            const double expected = qMin(1.0, qMin(double(viewSize.width()) / imageSize.width(),
+                                                   double(viewSize.height()) / imageSize.height()));
+            QVERIFY2(qAbs(viewer.currentScale() - expected) < 1e-4,
+                     qPrintable(QStringLiteral("%1 instead of %2")
+                                    .arg(viewer.currentScale()).arg(expected)));
+            QCOMPARE(viewer.horizontalScrollBar()->maximum(), viewer.horizontalScrollBar()->minimum());
+            QCOMPARE(viewer.verticalScrollBar()->maximum(), viewer.verticalScrollBar()->minimum());
+            QCOMPARE(viewer.viewport()->size(), viewSize);
+        }
+    }
+}
+
 void FlashViewTests::closingAfterVideoPlaybackIsClean()
 {
     const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
@@ -868,6 +1023,26 @@ void FlashViewTests::closingAfterVideoPlaybackIsClean()
 }
 
 #ifdef FLASHVIEW_HAVE_PREVIEWER
+void FlashViewTests::previewShowsFittingImagesUnscaled()
+{
+    // The preview is as large as the image, so the smallest margin would
+    // shrink it by about one percent and blur all text.
+    QTemporaryDir directory;
+    PreviewWindow preview;
+    auto *viewer = preview.findChild<ImageViewer *>();
+    QVERIFY(viewer);
+    for (const QSize &size : {QSize(500, 340), QSize(601, 401), QSize(300, 200)}) {
+        const QString path = directory.filePath(QStringLiteral("%1.png").arg(size.width()));
+        const QImage image = detailedImage(size);
+        QVERIFY(image.save(path));
+        QVERIFY(preview.showFile(path));
+        QTest::qWait(250);
+        QCOMPARE(viewer->currentScale(), 1.0);
+        if (qFuzzyCompare(viewer->devicePixelRatioF(), 1.0))
+            QTRY_VERIFY(showsPixels(*viewer, image));
+    }
+}
+
 void FlashViewTests::previewWindowKeepsUserPositionAcrossFiles()
 {
     QTemporaryDir directory;

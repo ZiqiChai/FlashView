@@ -5,7 +5,10 @@
 #include <QGraphicsPixmapItem>
 #include <QWheelEvent>
 #include <QPointer>
+#include <QFutureWatcher>
 #include <QImage>
+#include <QPixmap>
+#include <QThreadPool>
 
 class QVariantAnimation;
 class QMovie;
@@ -51,6 +54,7 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
     void drawBackground(QPainter *painter, const QRectF &rect) override;
     void drawForeground(QPainter *painter, const QRectF &rect) override;
 
@@ -61,6 +65,7 @@ private:
     void updateInterpolation();
     void scheduleHighQualityResample();
     void restoreSourcePixmap();
+    void refreshForDevicePixelRatio();
     bool useNearestNeighbor() const;
     static bool looksLikePixelArt(const QImage &image);
     void updateCursor();
@@ -81,6 +86,12 @@ private:
     QPointer<QVariantAnimation> m_fadeAnim;  // image cross-in fade
     QPointer<QMovie> m_movie;                // animated GIF playback
     QImage m_sourceImage;
+    QPixmap m_sourcePixmap;
+    bool m_vectorSource = false;             // SVG: render again when zoomed
+    double m_devicePixelRatio = 1.0;
+    QThreadPool m_resamplePool;
+    QFutureWatcher<QImage> *m_resampleWatcher = nullptr;
+    bool m_resamplePending = false;
     InterpolationMode m_interpolationMode = InterpolationMode::Auto;
     QTimer *m_resampleTimer = nullptr;
     quint64 m_resampleGeneration = 0;

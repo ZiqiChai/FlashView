@@ -106,8 +106,10 @@ Disable the optional integration with either `./install.sh --no-previewer` or
   cache whose keys include absolute path, size and modification time.
 - **Auto**, **Smooth (photos)** and **Nearest neighbor (pixel art)** scaling
   modes are available. Static images can receive deferred high-quality
-  resampling after zooming stops; animated images and very large images stay
-  on the realtime path to bound memory and latency. This is interpolation, not
+  resampling after zooming stops; the result is
+  aligned to physical screen pixels, and SVG drawings are rendered again for
+  the current zoom. Animated images and oversized results stay on the realtime
+  path to bound memory and latency. This is interpolation, not
   AI super-resolution.
 - GIF and other animated formats use Qt's animation handler when the installed
   plugin reports animation support.

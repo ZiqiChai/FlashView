@@ -24,8 +24,36 @@ constexpr double kMinScale = 0.02;  // zoom-out floor
 constexpr double kMaxScale = 100.0; // zoom-in ceiling
 constexpr int    kResampleDelayMs = 180;
 constexpr int    kMaxImageMegabytes = 1024; // 256 megapixels at 32 bits
-constexpr qint64 kMaxSourcePixels = 24LL * 1024 * 1024;
 constexpr qint64 kMaxResamplePixels = 16LL * 1024 * 1024;
+
+// Draws a pixmap that already matches the screen resolution on whole device
+// pixels. Centring, scrolling and fractional display scaling otherwise leave
+// it between two pixels, and the second interpolation blurs it. Doing this
+// while painting covers every scroll position, rotation and display scale.
+class PixelAlignedPixmapItem final : public QGraphicsPixmapItem
+{
+public:
+    using QGraphicsPixmapItem::QGraphicsPixmapItem;
+
+    void paint(QPainter *painter, const QStyleOptionGraphicsItem *option,
+               QWidget *widget) override
+    {
+        const QTransform device = painter->deviceTransform();
+        const QTransform aligned(qRound(device.m11()), qRound(device.m12()),
+                                 qRound(device.m21()), qRound(device.m22()),
+                                 qRound(device.dx()), qRound(device.dy()));
+        constexpr double tolerance = 1e-6;
+        const bool oneToOne = device.isAffine()
+            && qAbs(device.m11() - aligned.m11()) < tolerance
+            && qAbs(device.m12() - aligned.m12()) < tolerance
+            && qAbs(device.m21() - aligned.m21()) < tolerance
+            && qAbs(device.m22() - aligned.m22()) < tolerance
+            && qAbs(qAbs(aligned.determinant()) - 1.0) < tolerance;
+        if (oneToOne)
+            painter->setTransform(aligned * device.inverted(), true);
+        QGraphicsPixmapItem::paint(painter, option, widget);
+    }
+};
 }
 
 ImageViewer::ImageViewer(QWidget *parent) : QGraphicsView(parent)
@@ -54,6 +82,9 @@ ImageViewer::ImageViewer(QWidget *parent) : QGraphicsView(parent)
     m_resampleTimer->setInterval(kResampleDelayMs);
     connect(m_resampleTimer, &QTimer::timeout,
             this, &ImageViewer::scheduleHighQualityResample);
+    // One job at a time bounds memory and CPU use on small machines, and a
+    // private pool keeps a folder full of thumbnails from delaying it.
+    m_resamplePool.setMaxThreadCount(1);
 }
 
 bool ImageViewer::loadImage(const QString &filePath)
@@ -98,13 +129,15 @@ bool ImageViewer::loadImage(const QString &filePath)
         delete m_movie;
     }
     scene()->clear();
-    m_pixmapItem = scene()->addPixmap(pm);
+    m_pixmapItem = new PixelAlignedPixmapItem(pm);
+    scene()->addItem(m_pixmapItem);
     scene()->setSceneRect(m_pixmapItem->boundingRect());
     m_movie = movie;
-    const qint64 imagePixels = qint64(pm.width()) * pm.height();
-    m_sourceImage = !m_movie && imagePixels <= kMaxSourcePixels
-        ? pm.toImage() : QImage();
-    m_pixelArtCandidate = looksLikePixelArt(m_sourceImage);
+    // Both share their pixels with the cached pixmap on raster platforms.
+    m_sourcePixmap = m_movie ? QPixmap() : pm;
+    m_sourceImage = m_sourcePixmap.toImage();
+    m_vectorSource = !m_movie && animationReader.format().startsWith("svg");
+    m_pixelArtCandidate = !m_vectorSource && looksLikePixelArt(m_sourceImage);
     m_usingResampledPixmap = false;
     ++m_resampleGeneration;
 
@@ -165,6 +198,8 @@ void ImageViewer::clearImage(const QString &title, const QString &details)
     if (m_resampleTimer) m_resampleTimer->stop();
     ++m_resampleGeneration;
     m_sourceImage = QImage();
+    m_sourcePixmap = QPixmap();
+    m_vectorSource = false;
     m_usingResampledPixmap = false;
 
     scene()->clear();
@@ -222,16 +257,20 @@ void ImageViewer::applyFitTransform()
     restoreSourcePixmap();
     resetTransform();
     rotate(m_rotation);
-    fitInView(sceneRect(), Qt::KeepAspectRatio);
-    // transform = rotation * scale; uniform scale magnitude = hypot(m11, m12)
-    m_scaleFactor = std::hypot(transform().m11(), transform().m12());
-    // Fitting may enlarge a small image. Keep the default view pixel-perfect;
-    // users can still zoom beyond 100% explicitly.
-    if (m_scaleFactor > 1.0) {
-        resetTransform();
-        rotate(m_rotation);
-        m_scaleFactor = 1.0;
-    }
+    // QGraphicsView::fitInView() reserves a fixed 2 px margin. In a window made
+    // to the size of the image, such as Quick Look, that shrinks it to about
+    // 99% and blurs every pixel, so fit to the full viewport instead.
+    const QSizeF content = transform().mapRect(sceneRect()).size();
+    const QSizeF view = viewport()->size();
+    if (content.isEmpty() || view.isEmpty())
+        return;
+    const double fit = qMin(view.width() / content.width(), view.height() / content.height());
+    // Fitting never enlarges a small image. Keep the default view pixel-perfect;
+    // users can still zoom beyond 100% explicitly. The tiny reduction otherwise
+    // keeps rounding from making the content wider than the view, which would
+    // bring up scroll bars.
+    m_scaleFactor = fit >= 1.0 ? 1.0 : qMax(fit * (1.0 - 1e-7), 1e-6);
+    scale(m_scaleFactor, m_scaleFactor);
     emit scaleChanged(m_scaleFactor);
     updateInterpolation();
     if (!m_movie && !useNearestNeighbor())
@@ -454,9 +493,8 @@ void ImageViewer::restoreSourcePixmap()
 {
     if (!m_usingResampledPixmap || !m_pixmapItem || m_sourceImage.isNull())
         return;
-    m_pixmapItem->setPixmap(QPixmap::fromImage(m_sourceImage));
+    m_pixmapItem->setPixmap(m_sourcePixmap);
     m_pixmapItem->setScale(1.0);
-    scene()->setSceneRect(m_pixmapItem->boundingRect());
     m_usingResampledPixmap = false;
 }
 
@@ -483,20 +521,31 @@ void ImageViewer::scheduleHighQualityResample()
 {
     if (!m_hasImage || m_movie || m_sourceImage.isNull() || useNearestNeighbor())
         return;
+    if (m_resampleWatcher) {
+        m_resamplePending = true;
+        return;
+    }
 
-    const double deviceScale = viewport()->devicePixelRatioF();
-    double requestedScale = m_scaleFactor * deviceScale;
-    if (qAbs(requestedScale - 1.0) < 0.08) {
+    double requestedScale = m_scaleFactor * viewport()->devicePixelRatioF();
+    if (qAbs(requestedScale - 1.0) < 1e-6) {
         restoreSourcePixmap();
         return;
     }
     const qint64 sourcePixels = qint64(m_sourceImage.width()) * m_sourceImage.height();
     if (sourcePixels <= 0)
         return;
-    requestedScale = qMin(requestedScale,
-                          std::sqrt(double(kMaxResamplePixels) / sourcePixels));
-    if (requestedScale <= 0.0)
-        return;
+    const double boundedScale = std::sqrt(double(kMaxResamplePixels) / sourcePixels);
+    if (requestedScale > boundedScale) {
+        if (m_vectorSource && boundedScale > 1.0) {
+            requestedScale = boundedScale; // still sharper than the source
+        } else if (requestedScale >= 0.5) {
+            // Realtime filtering reads every source pixel at this scale. A
+            // bounded copy would have less detail than the source itself.
+            restoreSourcePixmap();
+            return;
+        }
+        // Below half size the result is at most a quarter of the source.
+    }
 
     const QSize targetSize(qMax(1, qRound(m_sourceImage.width() * requestedScale)),
                            qMax(1, qRound(m_sourceImage.height() * requestedScale)));
@@ -504,21 +553,37 @@ void ImageViewer::scheduleHighQualityResample()
     const quint64 generation = ++m_resampleGeneration;
     auto *watcher = new QFutureWatcher<QImage>(this);
     connect(watcher, &QFutureWatcher<QImage>::finished, this,
-            [this, watcher, generation, targetSize] {
+            [this, watcher, generation, requestedScale] {
         const QImage result = watcher->result();
         watcher->deleteLater();
+        m_resampleWatcher = nullptr;
+        if (m_resamplePending) {
+            m_resamplePending = false;
+            scheduleHighQualityResample();
+            return;
+        }
         if (generation != m_resampleGeneration || result.isNull()
             || !m_pixmapItem || m_movie || useNearestNeighbor())
             return;
         QPixmap pixmap = QPixmap::fromImage(result);
         m_pixmapItem->setPixmap(pixmap);
-        const double itemScale = double(m_sourceImage.width()) / targetSize.width();
-        m_pixmapItem->setScale(itemScale);
-        scene()->setSceneRect(m_pixmapItem->mapRectToScene(m_pixmapItem->boundingRect()));
+        // The exact inverse, not the ratio of the rounded sizes, maps one
+        // pixel of the result to one device pixel. The scene keeps the source
+        // geometry so scroll bars and position do not move.
+        m_pixmapItem->setScale(1.0 / requestedScale);
         m_usingResampledPixmap = true;
         viewport()->update();
     });
-    watcher->setFuture(QtConcurrent::run([source, targetSize] {
+    m_resampleWatcher = watcher;
+    const QString vectorFile = m_vectorSource ? m_currentFile : QString();
+    watcher->setFuture(QtConcurrent::run(&m_resamplePool, [source, targetSize, vectorFile] {
+        if (!vectorFile.isEmpty()) {
+            QImageReader reader(vectorFile);
+            reader.setScaledSize(targetSize);
+            const QImage rendered = reader.read();
+            if (rendered.size() == targetSize)
+                return rendered;
+        }
         return source.scaled(targetSize, Qt::IgnoreAspectRatio,
                              Qt::SmoothTransformation);
     }));
@@ -527,6 +592,34 @@ void ImageViewer::scheduleHighQualityResample()
 bool ImageViewer::isPannable() const
 {
     return horizontalScrollBar()->maximum() > 0 || verticalScrollBar()->maximum() > 0;
+}
+
+void ImageViewer::paintEvent(QPaintEvent *event)
+{
+    // Moving to a display with another scale changes the pixels to render for.
+    // Qt only announces this with an event since 6.6, so compare while painting.
+    if (!qFuzzyCompare(m_devicePixelRatio, viewport()->devicePixelRatioF())) {
+        m_devicePixelRatio = viewport()->devicePixelRatioF();
+        QMetaObject::invokeMethod(this, &ImageViewer::refreshForDevicePixelRatio,
+                                  Qt::QueuedConnection);
+    }
+    QGraphicsView::paintEvent(event);
+}
+
+void ImageViewer::refreshForDevicePixelRatio()
+{
+    // Scrolling by whole logical pixels only moves whole device pixels at an
+    // integer scale; otherwise reused and repainted areas would not line up.
+    const bool integerScale =
+        qAbs(m_devicePixelRatio - qRound(m_devicePixelRatio)) < 1e-6;
+    setViewportUpdateMode(integerScale ? QGraphicsView::SmartViewportUpdate
+                                       : QGraphicsView::FullViewportUpdate);
+    if (!m_hasImage || m_movie)
+        return;
+    ++m_resampleGeneration;
+    restoreSourcePixmap();
+    if (!useNearestNeighbor())
+        m_resampleTimer->start();
 }
 
 void ImageViewer::drawBackground(QPainter *painter, const QRectF &rect)

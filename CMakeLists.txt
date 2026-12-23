@@ -179,4 +179,14 @@ if(BUILD_TESTING)
     endif()
     set_tests_properties(flashview_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # Qt fixes the display scale at startup, so sharpness on scaled displays
+    # needs a process of its own for each factor.
+    foreach(display_scale 1.25 2)
+        add_test(NAME flashview_rendering_${display_scale}x
+            COMMAND flashview_tests imagesRenderAtDeviceResolution
+                    svgZoomRendersAtDeviceResolution)
+        set_tests_properties(flashview_rendering_${display_scale}x PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=${display_scale}")
+    endforeach()
 endif()
