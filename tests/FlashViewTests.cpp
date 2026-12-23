@@ -1060,6 +1060,7 @@ void FlashViewTests::previewOpensOnTheScreenWithThePointer()
         const QRect area = screen->availableGeometry();
         QCursor::setPos(area.topLeft() + QPoint(100, 100));
         QVERIFY(window.showFile(first));
+        QApplication::processEvents();
         QCOMPARE(window.pos(),
                  area.center() - QPoint(window.width() / 2, window.height() / 2));
 
@@ -1067,6 +1068,7 @@ void FlashViewTests::previewOpensOnTheScreenWithThePointer()
         QScreen *other = screen == screens.at(0) ? screens.at(1) : screens.at(0);
         QCursor::setPos(other->availableGeometry().center());
         QVERIFY(window.showFile(second));
+        QApplication::processEvents();
         QVERIFY(area.contains(window.geometry()));
         window.hide();
     }
@@ -1075,9 +1077,16 @@ void FlashViewTests::previewOpensOnTheScreenWithThePointer()
     const QRect target = screens.at(1)->availableGeometry();
     QCursor::setPos(screens.at(0)->availableGeometry().center());
     QVERIFY(window.showFile(first));
-    window.move(target.topLeft() + QPoint(40, 50));
+    // A drag happens long after the window appeared. Without this, the queued
+    // geometry of the initial placement can undo the move on newer Qt versions.
+    QApplication::processEvents();
+    const QPoint dropped = target.topLeft() + QPoint(40, 50);
+    window.move(dropped);
+    QApplication::processEvents();
+    QCOMPARE(window.pos(), dropped);
     QVERIFY(window.showFile(second));
-    QCOMPARE(window.pos(), target.topLeft() + QPoint(40, 50));
+    QApplication::processEvents();
+    QCOMPARE(window.pos(), dropped);
 }
 
 void FlashViewTests::previewWindowKeepsUserPositionAcrossFiles()
