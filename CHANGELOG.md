@@ -73,6 +73,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Resized images are drawn on whole device pixels at every display scale,
   rotation and scroll position, instead of being blurred by a second
   interpolation. Moving to a display with another scale renders them again.
+- Quick Look opens on the screen with the mouse pointer, where the file was
+  clicked, instead of an unrelated one. It stays on its screen while open.
 - Quick Look and Fit to Window use the full view. A hidden 2 px margin shrank
   images that already fit to about 99%, which made text blurry.
 - Images above 24 megapixels receive high-quality downscaling instead of

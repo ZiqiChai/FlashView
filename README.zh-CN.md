@@ -63,8 +63,10 @@ FlashView 是一款基于 Qt 6 的 Linux 图片与视频浏览器，适合快速
 | 图片适应窗口 / 显示实际大小 | `F` / `1` |
 
 预览服务在需要时启动，空闲十分钟后退出；只预览本地文件。预览服务不可用时，不影响
-FlashView 主查看器。Wayland 下浮层无法附着文件管理器窗口，会改为居中显示。无法解码、
-已消失或远程文件会显示解释，并可按 `回车` 交给其他应用打开。
+FlashView 主查看器。无法解码、已消失或远程文件会显示解释，并可按 `回车` 交给其他应用打开。
+
+浮层在鼠标所在的屏幕居中打开，切换文件时始终留在该屏幕。拖动标题栏可以移动浮层，
+位置保留到预览关闭为止。Wayland 下浮层的位置由合成器决定。
 
 可使用 `./install.sh --no-previewer` 或 `-DFLASHVIEW_ENABLE_PREVIEWER=OFF` 关闭
 该可选集成。
@@ -169,7 +171,8 @@ ctest --test-dir build --output-on-failure
 
 Qt Test 覆盖运行时媒体识别、自然排序、解码失败、GIF 动画、适应窗口不放大、插值响应、
 滚轮缩放、缩略图、文件夹更新、删除、工具栏语义，以及在有会话总线时的 Quick Look
-D-Bus 服务。
+D-Bus 服务。另有独立的 CTest 项目，在 1.25 倍和 2 倍显示缩放下逐像素比对渲染结果，
+并在模拟双屏上检查 Quick Look 的位置。视频关闭测试需要 `ffmpeg`，未安装时会跳过。
 
 GitHub Actions 会在 Ubuntu 22.04、24.04 和 26.04 上重复安装依赖、Release 构建、
 回归测试、离屏启动 smoke test 和 staged install 布局检查。工作流位于
@@ -186,6 +189,9 @@ GitHub Actions 会在 Ubuntu 22.04、24.04 和 26.04 上重复安装依赖、Rel
 ./install.sh --deps --prefix ~/.local
 ./install.sh --uninstall --prefix ~/.local
 ```
+
+升级后，已在运行的预览服务会继续使用旧版本，直到退出。执行
+`pkill -f 'flashview --previewer'` 可立即切换，之后会按需自动启动。
 
 卸载时使用相同的 `--prefix`。`--no-previewer` 可将部署保持为纯图片/视频查看器。桌面
 入口声明常见图片/视频 MIME 类型，但文件夹浏览仍以运行时发现结果为准。

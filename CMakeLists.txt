@@ -180,6 +180,13 @@ if(BUILD_TESTING)
     set_tests_properties(flashview_tests PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    if(FLASHVIEW_PREVIEWER)
+        add_test(NAME flashview_dual_screen
+            COMMAND flashview_tests previewOpensOnTheScreenWithThePointer)
+        set_tests_properties(flashview_dual_screen PROPERTIES ENVIRONMENT
+            "QT_QPA_PLATFORM=offscreen:configfile=${CMAKE_CURRENT_SOURCE_DIR}/tests/dual-screen.json")
+    endif()
+
     # Qt fixes the display scale at startup, so sharpness on scaled displays
     # needs a process of its own for each factor.
     foreach(display_scale 1.25 2)

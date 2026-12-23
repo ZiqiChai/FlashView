@@ -69,10 +69,13 @@ the file manager's own selection order, and supports:
 
 The preview service starts when needed and exits after ten idle minutes. It
 previews local files only. If the preview service is unavailable, the main
-FlashView viewer is unaffected. On Wayland, the overlay is centered instead of
-being attached to the file-manager window. Unsupported, missing or remote files
-receive an explanation and can still be handed to another application with
-`Enter`.
+FlashView viewer is unaffected. Unsupported, missing or remote files receive an
+explanation and can still be handed to another application with `Enter`.
+
+The overlay opens centered on the screen with the mouse pointer and stays on
+that screen while you move through files. Drag its header to place it elsewhere;
+the position is kept until the preview closes. On Wayland, the compositor
+decides where the overlay appears.
 
 Disable the optional integration with either `./install.sh --no-previewer` or
 `-DFLASHVIEW_ENABLE_PREVIEWER=OFF`.
@@ -196,7 +199,10 @@ ctest --test-dir build --output-on-failure
 The Qt Test suite covers runtime media recognition, natural sorting, decode
 failures, animated GIFs, fit-without-upscaling, interpolation responsiveness,
 wheel zoom, thumbnails, folder updates, deletion, toolbar semantics and the
-Quick Look D-Bus service when a session bus is available.
+Quick Look D-Bus service when a session bus is available. Separate CTest entries
+compare rendered pixels at 1.25× and 2× display scale and check Quick Look
+placement on two simulated screens. The video teardown test needs `ffmpeg` and
+is skipped without it.
 
 GitHub Actions repeats dependency installation, Release compilation, tests,
 an offscreen launch smoke test and a staged install-layout check on Ubuntu
@@ -213,6 +219,10 @@ icon, and installs the D-Bus service when Quick Look is enabled.
 ./install.sh --deps --prefix ~/.local
 ./install.sh --uninstall --prefix ~/.local
 ```
+
+After an upgrade, a preview service that is already running keeps using the old
+version until it exits. Run `pkill -f 'flashview --previewer'` to switch at once;
+it starts again on demand.
 
 Use the same prefix for uninstall. `--no-previewer` keeps the deployment as a
 plain image/video viewer. The desktop entry registers the common image/video

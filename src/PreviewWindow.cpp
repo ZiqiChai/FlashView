@@ -231,9 +231,16 @@ void PreviewWindow::resizeToContent(const QSize &content)
 {
     if (m_lastPlacement && pos() != *m_lastPlacement)
         m_userPosition = pos();
-    const QScreen *screen = m_userPosition ? this->screen() : nullptr;
-    if (!screen && m_foreignParent)
-        screen = m_foreignParent->screen();
+    // An open preview stays on its screen while the selection changes. A new
+    // one opens where the file was clicked, which is the pointer's screen. The
+    // file manager's window cannot tell: Qt reports no geometry for a foreign
+    // window, so its screen() is unrelated to where that window really is.
+    const QScreen *screen = nullptr;
+    if (m_lastPlacement) {
+        screen = QGuiApplication::screenAt(geometry().center());
+        if (!screen)
+            screen = this->screen();
+    }
     if (!screen)
         screen = QGuiApplication::screenAt(QCursor::pos());
     if (!screen)

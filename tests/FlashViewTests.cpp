@@ -92,6 +92,7 @@ private slots:
     void fittingUsesTheWholeViewWithoutScrollBars();
 #ifdef FLASHVIEW_HAVE_PREVIEWER
     void previewShowsFittingImagesUnscaled();
+    void previewOpensOnTheScreenWithThePointer();
     void previewWindowKeepsUserPositionAcrossFiles();
     void previewServiceFollowsWindowManagerClose();
     void previewServiceAnswersTheFileManager();
@@ -1041,6 +1042,42 @@ void FlashViewTests::previewShowsFittingImagesUnscaled()
         if (qFuzzyCompare(viewer->devicePixelRatioF(), 1.0))
             QTRY_VERIFY(showsPixels(*viewer, image));
     }
+}
+
+void FlashViewTests::previewOpensOnTheScreenWithThePointer()
+{
+    const QList<QScreen *> screens = QGuiApplication::screens();
+    if (screens.size() < 2)
+        QSKIP("Two screens are needed; see the flashview_dual_screen test");
+
+    QTemporaryDir directory;
+    QVERIFY(saveSolidImages(directory, 2));
+    const QString first = directory.filePath(QStringLiteral("image1.png"));
+    const QString second = directory.filePath(QStringLiteral("image2.png"));
+
+    PreviewWindow window;
+    for (QScreen *screen : screens) {
+        const QRect area = screen->availableGeometry();
+        QCursor::setPos(area.topLeft() + QPoint(100, 100));
+        QVERIFY(window.showFile(first));
+        QCOMPARE(window.pos(),
+                 area.center() - QPoint(window.width() / 2, window.height() / 2));
+
+        // While it stays open the preview must not follow a passing pointer.
+        QScreen *other = screen == screens.at(0) ? screens.at(1) : screens.at(0);
+        QCursor::setPos(other->availableGeometry().center());
+        QVERIFY(window.showFile(second));
+        QVERIFY(area.contains(window.geometry()));
+        window.hide();
+    }
+
+    // Dragging it to the other screen makes that screen the current one.
+    const QRect target = screens.at(1)->availableGeometry();
+    QCursor::setPos(screens.at(0)->availableGeometry().center());
+    QVERIFY(window.showFile(first));
+    window.move(target.topLeft() + QPoint(40, 50));
+    QVERIFY(window.showFile(second));
+    QCOMPARE(window.pos(), target.topLeft() + QPoint(40, 50));
 }
 
 void FlashViewTests::previewWindowKeepsUserPositionAcrossFiles()
