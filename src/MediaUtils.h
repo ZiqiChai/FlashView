@@ -75,6 +75,26 @@ inline QStringList videoExtensions()
     return extensions;
 }
 
+// Suffixes such as .ts (TypeScript, Qt Linguist) and .ogg (audio) also belong
+// to types that are not video, so the name alone does not identify them.
+inline QStringList ambiguousVideoExtensions()
+{
+    static const QStringList extensions = [] {
+        QSet<QString> result;
+        const QList<QMimeType> mimeTypes = QMimeDatabase().allMimeTypes();
+        for (const QMimeType &mime : mimeTypes) {
+            if (mime.name().startsWith(QStringLiteral("video/")))
+                continue;
+            for (const QString &suffix : mime.suffixes()) {
+                if (videoExtensions().contains(suffix, Qt::CaseInsensitive))
+                    result.insert(suffix.toLower());
+            }
+        }
+        return QStringList(result.begin(), result.end());
+    }();
+    return extensions;
+}
+
 inline bool hasExtension(const QString &fileName, const QStringList &extensions)
 {
     return extensions.contains(QFileInfo(fileName).suffix(), Qt::CaseInsensitive);
@@ -90,13 +110,20 @@ inline bool isImageFile(const QString &fileName)
 
 inline bool isVideoFile(const QString &fileName)
 {
-    if (hasExtension(fileName, videoExtensions()))
+    const bool videoName = hasExtension(fileName, videoExtensions());
+    if (videoName && !hasExtension(fileName, ambiguousVideoExtensions()))
         return true;
     const QFileInfo info(fileName);
     if (!info.isFile() || !info.isReadable())
-        return false;
+        return videoName;
     const QMimeType mime = QMimeDatabase().mimeTypeForFile(
         fileName, QMimeDatabase::MatchContent);
+    // Trust the name unless the content is recognizably something else; a
+    // container can be too generic or unusual for the content rules.
+    if (videoName) {
+        return !mime.inherits(QStringLiteral("text/plain"))
+            && !mime.name().startsWith(QStringLiteral("audio/"));
+    }
     return mime.isValid() && mime.name().startsWith(QStringLiteral("video/"));
 }
 

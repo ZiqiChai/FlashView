@@ -16,14 +16,16 @@ ThemeManager::ThemeManager(QObject *parent) : QObject(parent)
     applyPalette();
 }
 
+QColor ThemeManager::defaultBackgroundColor(Theme theme)
+{
+    return theme == Dark ? QColor(24, 24, 32) : QColor(250, 250, 252);
+}
+
 void ThemeManager::setTheme(Theme theme)
 {
     if (m_theme == theme) return;
     m_theme = theme;
-    if (theme == Dark)
-        m_bgColor = QColor(24, 24, 32);
-    else
-        m_bgColor = QColor(250, 250, 252);
+    m_bgColor = defaultBackgroundColor(theme);
     QSettings s;
     s.setValue("theme", static_cast<int>(theme));
     s.setValue("backgroundColor", m_bgColor);

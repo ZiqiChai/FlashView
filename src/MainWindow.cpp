@@ -76,6 +76,18 @@ private:
     }
 };
 
+// The standard key has to be resolved to a sequence before it is wrapped in a
+// QVariant; the bare enum value would be read back as an unrelated key code.
+// Releases that did so also saved the bogus key, so replace it when found.
+QKeySequence storedZoomShortcut(const QSettings &settings, const QString &name,
+                                QKeySequence::StandardKey standardKey)
+{
+    const QKeySequence fallback(standardKey);
+    const QKeySequence stored =
+        settings.value(name, QVariant::fromValue(fallback)).value<QKeySequence>();
+    return stored == QKeySequence(static_cast<int>(standardKey)) ? fallback : stored;
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent)
@@ -257,7 +269,8 @@ void MainWindow::setupActions()
     });
 
     m_settingsAction = new QAction(tr("&Settings..."), this);
-    m_settingsAction->setShortcut(QKeySequence::Preferences);
+    // QKeySequence::Preferences has no binding on most Linux desktops.
+    m_settingsAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+,")));
     connect(m_settingsAction, &QAction::triggered, this, &MainWindow::onSettings);
 
     m_darkThemeAction = new QAction(tr("&Dark Theme"), this);
@@ -289,6 +302,14 @@ void MainWindow::setupActions()
     connect(m_langEnAction, &QAction::triggered, this, [this]() {
         switchLanguage(1);
     });
+
+    // Qt ignores the shortcuts of actions that only live in hidden widgets.
+    // Fullscreen hides both the menu bar and the toolbar, so the window owns
+    // every shortcut itself.
+    addActions({m_openFileAction, m_openDirAction, m_exitAction, m_nextAction,
+                m_prevAction, m_zoomInAction, m_zoomOutAction, m_fitAction,
+                m_actualSizeAction, m_rotateLeftAction, m_rotateRightAction,
+                m_fullscreenAction, m_thumbAction, m_deleteAction, m_settingsAction});
 }
 
 void MainWindow::setupUI()
@@ -801,6 +822,14 @@ void MainWindow::onSettings()
     dlg.setKeyFullscreen(m_fullscreenAction->shortcut());
     dlg.setKeyDelete(m_deleteAction->shortcut());
 
+    QVector<QPair<QString, QKeySequence>> reserved;
+    for (const QAction *action : {m_openFileAction, m_openDirAction, m_exitAction,
+                                  m_thumbAction, m_settingsAction}) {
+        QString name = action->text();
+        reserved.append({name.remove('&').remove(QStringLiteral("...")), action->shortcut()});
+    }
+    dlg.setReservedShortcuts(reserved);
+
     if (dlg.exec() == QDialog::Accepted) {
         // Apply language
         if (dlg.languageIndex() != m_language)
@@ -881,6 +910,12 @@ void MainWindow::onToggleFullscreen()
 
 void MainWindow::onToggleThumbnails()
 {
+    if (isFullScreen()) {
+        // Fullscreen starts without the bar whatever the preference is, so
+        // only peek at it here; leaving fullscreen restores the preference.
+        m_thumbnailBar->setVisible(!m_thumbnailBar->isVisible());
+        return;
+    }
     m_thumbnailsVisible = !m_thumbnailsVisible;
     m_thumbnailBar->setVisible(m_thumbnailsVisible);
     saveSettings();
@@ -948,13 +983,18 @@ void MainWindow::preloadNeighbors()
 
     using PreloadResult = QVector<QPair<QString, QImage>>;
     const quint64 generation = m_preloadGeneration;
-    auto future = QtConcurrent::run([paths] {
+    auto future = QtConcurrent::run([paths, cacheLimit = QPixmapCache::cacheLimit()] {
         PreloadResult results;
         results.reserve(paths.size());
         for (const QString &path : paths) {
             const QString cacheKey = MediaUtils::imageCacheKey(path);
             QImageReader reader(path);
             reader.setAutoTransform(true);
+            // The cache rejects a pixmap larger than itself, so decoding such
+            // a neighbour ahead of time would be wasted work.
+            const QSize size = reader.size();
+            if (qint64(size.width()) * size.height() * 4 / 1024 > cacheLimit)
+                continue;
             QImage image = reader.read();
             if (!image.isNull())
                 results.append({cacheKey, image});
@@ -1258,8 +1298,8 @@ void MainWindow::loadSettings()
     // Shortcuts from settings
     m_nextAction->setShortcut(s.value("keyNext", QKeySequence(Qt::Key_Right)).value<QKeySequence>());
     m_prevAction->setShortcut(s.value("keyPrev", QKeySequence(Qt::Key_Left)).value<QKeySequence>());
-    m_zoomInAction->setShortcut(s.value("keyZoomIn", QKeySequence::ZoomIn).value<QKeySequence>());
-    m_zoomOutAction->setShortcut(s.value("keyZoomOut", QKeySequence::ZoomOut).value<QKeySequence>());
+    m_zoomInAction->setShortcut(storedZoomShortcut(s, QStringLiteral("keyZoomIn"), QKeySequence::ZoomIn));
+    m_zoomOutAction->setShortcut(storedZoomShortcut(s, QStringLiteral("keyZoomOut"), QKeySequence::ZoomOut));
     m_fitAction->setShortcut(s.value("keyFitWindow", QKeySequence(Qt::Key_F)).value<QKeySequence>());
     m_actualSizeAction->setShortcut(s.value("keyActualSize", QKeySequence(Qt::Key_1)).value<QKeySequence>());
     m_rotateLeftAction->setShortcut(s.value("keyRotateLeft", QKeySequence("Ctrl+L")).value<QKeySequence>());

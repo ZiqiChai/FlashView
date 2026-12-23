@@ -70,6 +70,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Shortcuts keep working in fullscreen; hiding the menu bar and toolbar used to
+  disable the arrow keys, zoom, Delete and F11. `T` temporarily shows the
+  thumbnail bar there without changing the saved preference.
+- Closing the window after playing a video no longer crashes on Qt 6.2.
+- The default zoom shortcuts (`Ctrl++`, `Ctrl+-`) and `Ctrl+,` for Settings now
+  work. Invalid zoom shortcuts saved by earlier versions are repaired.
+- Images above 32 megapixels open instead of being rejected by Qt's default
+  128 MB limit; the new limit is 1 GB.
+- Clicking the image, a thumbnail or a video control no longer captures
+  PageUp, PageDown, Home, End or Space.
+- Folder changes and deletions keep existing thumbnails instead of decoding
+  the whole folder again.
+- TypeScript, Qt Linguist and Ogg audio files are no longer listed as videos.
+- Settings rejects shortcuts already used by fixed actions, applies the new
+  theme's background when the theme changes, and restores the system language
+  as the default.
 - Opening a hidden file explicitly now selects that file. An unavailable
   target preserves the previous folder and selection, and Delete rechecks the
   selected file if it changes while the confirmation dialog is open.

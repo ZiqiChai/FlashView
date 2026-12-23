@@ -19,6 +19,7 @@ public:
 
     Theme currentTheme() const { return m_theme; }
     QColor backgroundColor() const { return m_bgColor; }
+    static QColor defaultBackgroundColor(Theme theme);
     void setTheme(Theme theme);
     void setBackgroundColor(const QColor &color);
     QString themeStyleSheet() const;

@@ -13,6 +13,10 @@
 #include <QtConcurrent>
 
 const int THUMB_SIZE = 80;
+constexpr int kRevisionRole = Qt::UserRole + 1;
+// Thumbnails decode on every core at once, so a format that has to be read at
+// full size before scaling keeps a tighter bound than the main view.
+constexpr qint64 kMaxFullDecodePixels = 32LL * 1024 * 1024;
 
 class ThumbnailDelegate : public QStyledItemDelegate
 {
@@ -99,6 +103,8 @@ ThumbnailBar::ThumbnailBar(QWidget *parent) : QWidget(parent)
     m_listView->setItemDelegate(new ThumbnailDelegate);
     m_listView->setSelectionMode(QAbstractItemView::SingleSelection);
     m_listView->setMouseTracking(true);
+    // Home, End and paging keys belong to the window, not to the strip.
+    m_listView->setFocusPolicy(Qt::NoFocus);
     // Route wheel events to horizontal scrolling (see eventFilter).
     m_listView->viewport()->installEventFilter(this);
 
@@ -214,6 +220,16 @@ void ThumbnailBar::generateThumbnails()
         m_thumbnailWatcher = nullptr;
     }
 
+    // A folder refresh usually changes a file or two; keep the thumbnails of
+    // every unchanged file instead of blanking and decoding the whole strip.
+    QHash<QString, QIcon> decoded;
+    for (int row = 0; row < m_model->rowCount(); ++row) {
+        const QStandardItem *item = m_model->item(row);
+        const QIcon icon = item->data(Qt::DecorationRole).value<QIcon>();
+        if (!icon.isNull())
+            decoded.insert(item->data(kRevisionRole).toString(), icon);
+    }
+
     m_model->clear();
     if (m_fileNames.isEmpty()) return;
 
@@ -228,6 +244,14 @@ void ThumbnailBar::generateThumbnails()
         m_model->appendRow(item);
 
         const QString absolutePath = QDir(m_dirPath).absoluteFilePath(fileName);
+        const QString revision = MediaUtils::imageCacheKey(absolutePath);
+        item->setData(revision, kRevisionRole);
+        const auto known = decoded.constFind(revision);
+        if (known != decoded.cend()) {
+            item->setData(*known, Qt::DecorationRole);
+            imagePaths.append(QString());
+            continue;
+        }
         imagePaths.append(MediaUtils::isImageFile(absolutePath) ? absolutePath : QString());
     }
 
@@ -242,6 +266,10 @@ void ThumbnailBar::generateThumbnails()
         reader.setAutoTransform(true);
         const QSize originalSize = reader.size();
         if (originalSize.isValid()) {
+            const QByteArray format = reader.format();
+            if (qint64(originalSize.width()) * originalSize.height() > kMaxFullDecodePixels
+                && format != "jpeg" && format != "jpg" && !format.startsWith("svg"))
+                return QImage();
             const int maxDimension = THUMB_SIZE * 2;
             if (originalSize.width() > maxDimension || originalSize.height() > maxDimension) {
                 QSize decodeSize = originalSize;

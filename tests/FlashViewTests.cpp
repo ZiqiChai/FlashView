@@ -3,7 +3,9 @@
 #include "MainWindow.h"
 #include "MediaUtils.h"
 #include "ThemeManager.h"
+#include "SettingsDialog.h"
 #include "ThumbnailBar.h"
+#include "VideoPlayer.h"
 
 #include <QApplication>
 #include <QDir>
@@ -15,6 +17,7 @@
 #include <QMessageBox>
 #include <QMovie>
 #include <QPainter>
+#include <QProcess>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardItemModel>
@@ -72,6 +75,15 @@ private slots:
     void browsingOrderFollowsTheChosenSortKey();
     void deleteKeyRemovesTheFileAndShowsTheNextOne();
     void toolbarActionsHaveClearVisualSemantics();
+    void fullscreenKeepsShortcutsWorking();
+    void defaultShortcutsMatchTheDocumentation();
+    void clickingDoesNotStealNavigationKeys();
+    void opensImagesAboveQtsDefaultAllocationLimit();
+    void settingsRejectShortcutsOwnedByFixedActions();
+    void settingsThemeChangeUsesItsOwnBackground();
+    void ambiguousVideoSuffixesAreCheckedByContent();
+    void folderRefreshKeepsExistingThumbnails();
+    void closingAfterVideoPlaybackIsClean();
 #ifdef FLASHVIEW_HAVE_PREVIEWER
     void previewWindowKeepsUserPositionAcrossFiles();
     void previewServiceFollowsWindowManagerClose();
@@ -649,6 +661,210 @@ void FlashViewTests::toolbarActionsHaveClearVisualSemantics()
     QVERIFY(openFile->icon().cacheKey() != openFolder->icon().cacheKey());
     QVERIFY(fitWindow->icon().cacheKey() != fullscreen->icon().cacheKey());
     QVERIFY(!thumbnails->isCheckable());
+}
+
+static bool saveSolidImages(const QTemporaryDir &directory, int count)
+{
+    QImage image(160, 120, QImage::Format_RGB32);
+    image.fill(Qt::darkCyan);
+    for (int i = 1; i <= count; ++i) {
+        if (!image.save(directory.filePath(QStringLiteral("image%1.png").arg(i))))
+            return false;
+    }
+    return true;
+}
+
+void FlashViewTests::fullscreenKeepsShortcutsWorking()
+{
+    QTemporaryDir directory;
+    QVERIFY(saveSolidImages(directory, 3));
+    MainWindow window;
+    window.openFile(directory.filePath(QStringLiteral("image1.png")));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    auto *thumbnails = window.findChild<ThumbnailBar *>();
+    QVERIFY(thumbnails->isVisible());
+
+    QTest::keyClick(&window, Qt::Key_F11);
+    QTRY_VERIFY(window.isFullScreen());
+    QTest::keyClick(&window, Qt::Key_Right);
+    QVERIFY(window.windowTitle().endsWith(QStringLiteral("image2.png")));
+    QTest::keyClick(&window, Qt::Key_Left);
+    QVERIFY(window.windowTitle().endsWith(QStringLiteral("image1.png")));
+
+    // Peeking at the bar in fullscreen must not change the saved preference.
+    QVERIFY(!thumbnails->isVisible());
+    QTest::keyClick(&window, Qt::Key_T);
+    QVERIFY(thumbnails->isVisible());
+    QTest::keyClick(&window, Qt::Key_T);
+    QVERIFY(!thumbnails->isVisible());
+
+    QTest::keyClick(&window, Qt::Key_F11);
+    QTRY_VERIFY(!window.isFullScreen());
+    QVERIFY(thumbnails->isVisible());
+}
+
+void FlashViewTests::defaultShortcutsMatchTheDocumentation()
+{
+    auto shortcuts = [] {
+        MainWindow window;
+        QStringList result;
+        for (QAction *action : window.findChildren<QAction *>())
+            result.append(action->shortcut().toString(QKeySequence::PortableText));
+        return result;
+    };
+    QSettings().remove(QStringLiteral("keyZoomIn"));
+    QSettings().remove(QStringLiteral("keyZoomOut"));
+    QStringList keys = shortcuts();
+    QVERIFY(keys.contains(QStringLiteral("Ctrl++")));
+    QVERIFY(keys.contains(QStringLiteral("Ctrl+-")));
+    QVERIFY(keys.contains(QStringLiteral("Ctrl+,")));
+
+    // Earlier releases saved the enum value itself as if it were a key.
+    QSettings().setValue(QStringLiteral("keyZoomIn"),
+                         QKeySequence(static_cast<int>(QKeySequence::ZoomIn)));
+    keys = shortcuts();
+    QSettings().remove(QStringLiteral("keyZoomIn"));
+    QVERIFY(keys.contains(QStringLiteral("Ctrl++")));
+}
+
+void FlashViewTests::clickingDoesNotStealNavigationKeys()
+{
+    QTemporaryDir directory;
+    QVERIFY(saveSolidImages(directory, 4));
+    MainWindow window;
+    window.openFile(directory.filePath(QStringLiteral("image1.png")));
+    window.show();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    auto press = [&window](Qt::Key key) {
+        QWidget *target = QApplication::focusWidget();
+        QTest::keyClick(target ? target : &window, key);
+    };
+
+    QTest::mouseClick(window.findChild<ImageViewer *>()->viewport(), Qt::LeftButton);
+    press(Qt::Key_PageDown);
+    QVERIFY(window.windowTitle().endsWith(QStringLiteral("image2.png")));
+
+    auto *view = window.findChild<QListView *>(QStringLiteral("ThumbnailListView"));
+    QTest::mouseClick(view->viewport(), Qt::LeftButton, {},
+                      view->visualRect(view->model()->index(2, 0)).center());
+    QVERIFY(window.windowTitle().endsWith(QStringLiteral("image3.png")));
+    press(Qt::Key_End);
+    QVERIFY(window.windowTitle().endsWith(QStringLiteral("image4.png")));
+    QCOMPARE(view->currentIndex().row(), 3);
+}
+
+void FlashViewTests::opensImagesAboveQtsDefaultAllocationLimit()
+{
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("48mp.jpg"));
+    {
+        QImage image(8000, 6000, QImage::Format_RGB32);
+        image.fill(Qt::darkGreen);
+        QVERIFY(image.save(path));
+    }
+    ImageViewer viewer;
+    QVERIFY(viewer.loadImage(path));
+    QCOMPARE(viewer.imageSize(), QSize(8000, 6000));
+}
+
+void FlashViewTests::settingsRejectShortcutsOwnedByFixedActions()
+{
+    SettingsDialog dialog;
+    dialog.setReservedShortcuts({{QStringLiteral("Thumbnail Bar"), QKeySequence(Qt::Key_T)}});
+    dialog.setKeyNext(QKeySequence(Qt::Key_T));
+    bool warned = false;
+    QTimer::singleShot(0, &dialog, [&warned] {
+        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            warned = true;
+            box->accept();
+        }
+    });
+    dialog.accept();
+    QVERIFY(warned);
+    QVERIFY(dialog.result() != QDialog::Accepted);
+
+    dialog.setKeyNext(QKeySequence(Qt::Key_N));
+    dialog.accept();
+    QCOMPARE(dialog.result(), int(QDialog::Accepted));
+}
+
+void FlashViewTests::settingsThemeChangeUsesItsOwnBackground()
+{
+    SettingsDialog dialog;
+    dialog.setThemeIndex(0);
+    dialog.setBackgroundColor(QColor(1, 2, 3));
+    QCOMPARE(dialog.backgroundColor(), QColor(1, 2, 3));
+    dialog.setThemeIndex(1);
+    QCOMPARE(dialog.backgroundColor(), QColor(250, 250, 252));
+}
+
+void FlashViewTests::ambiguousVideoSuffixesAreCheckedByContent()
+{
+    QTemporaryDir directory;
+    auto write = [&directory](const QString &name, const QByteArray &data) {
+        QFile file(directory.filePath(name));
+        return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+    };
+    QVERIFY(write(QStringLiteral("main.ts"), "export const answer: number = 42;\n"));
+    // Transport streams carry a sync byte every 188 bytes.
+    QByteArray packet(188, '\0');
+    packet[0] = 0x47;
+    QVERIFY(write(QStringLiteral("clip.ts"), packet.repeated(8)));
+
+    QVERIFY(!MediaUtils::isSupportedFile(directory.filePath(QStringLiteral("main.ts"))));
+    QVERIFY(MediaUtils::isVideoFile(directory.filePath(QStringLiteral("clip.ts"))));
+}
+
+void FlashViewTests::folderRefreshKeepsExistingThumbnails()
+{
+    QTemporaryDir directory;
+    QVERIFY(saveSolidImages(directory, 3));
+    QStringList names = {QStringLiteral("image1.png"), QStringLiteral("image2.png"),
+                         QStringLiteral("image3.png")};
+    ThumbnailBar bar;
+    bar.setDirectory(directory.path(), names);
+    auto *model = qobject_cast<QStandardItemModel *>(bar.findChild<QListView *>()->model());
+    auto ready = [model](int row) {
+        return !model->item(row)->data(Qt::DecorationRole).value<QIcon>().isNull();
+    };
+    QTRY_VERIFY(ready(0) && ready(1) && ready(2));
+
+    // image3 is replaced and image1 disappears: only image3 needs decoding.
+    QImage replacement(90, 90, QImage::Format_RGB32);
+    replacement.fill(Qt::red);
+    QVERIFY(replacement.save(directory.filePath(names.at(2))));
+    names.removeFirst();
+    bar.setDirectory(directory.path(), names);
+    QVERIFY(ready(0));
+    QVERIFY(!ready(1));
+    QTRY_VERIFY(ready(1));
+}
+
+void FlashViewTests::closingAfterVideoPlaybackIsClean()
+{
+    const QString ffmpeg = QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+    if (ffmpeg.isEmpty())
+        QSKIP("ffmpeg is needed to generate a sample video");
+    QTemporaryDir directory;
+    const QString path = directory.filePath(QStringLiteral("clip.mp4"));
+    QCOMPARE(QProcess::execute(ffmpeg, {QStringLiteral("-loglevel"), QStringLiteral("error"),
+        QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+        QStringLiteral("testsrc=s=320x240:d=4"), QStringLiteral("-pix_fmt"),
+        QStringLiteral("yuv420p"), path}), 0);
+
+    // Tearing down the video surface before its player corrupts the heap.
+    for (int i = 0; i < 3; ++i) {
+        VideoPlayer player;
+        player.resize(640, 480);
+        player.show();
+        player.loadVideo(path);
+        auto *media = player.findChild<QMediaPlayer *>();
+        QVERIFY(media);
+        QTest::qWait(400);
+        if (media->error() != QMediaPlayer::NoError || media->position() == 0)
+            QSKIP("Video playback is not available in this environment");
+    }
 }
 
 #ifdef FLASHVIEW_HAVE_PREVIEWER

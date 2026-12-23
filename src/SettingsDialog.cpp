@@ -1,4 +1,5 @@
 #include "SettingsDialog.h"
+#include "ThemeManager.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -8,6 +9,7 @@
 #include <QMessageBox>
 #include <QHash>
 #include <QLabel>
+#include <QLocale>
 #include <QVector>
 
 SettingsDialog::SettingsDialog(QWidget *parent) : QDialog(parent)
@@ -53,6 +55,11 @@ void SettingsDialog::setupUI()
         }
     });
     generalLayout->addRow(tr("Background:"), m_bgColorBtn);
+    // Match the theme menu: a new theme starts from its own background.
+    connect(m_themeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+        setBackgroundColor(ThemeManager::defaultBackgroundColor(
+            index == 0 ? ThemeManager::Dark : ThemeManager::Light));
+    });
 
     m_thumbCheck = new QCheckBox(tr("Show thumbnail bar"));
     generalLayout->addRow("", m_thumbCheck);
@@ -139,9 +146,10 @@ void SettingsDialog::setupUI()
     connect(buttonBox, &QDialogButtonBox::accepted, this, &SettingsDialog::accept);
     connect(buttonBox, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(restoreButton, &QPushButton::clicked, this, [this] {
-        m_langCombo->setCurrentIndex(0);
+        m_langCombo->setCurrentIndex(
+            QLocale::system().language() == QLocale::Chinese ? 0 : 1);
         m_themeCombo->setCurrentIndex(0);
-        setBackgroundColor(QColor(24, 24, 32));
+        setBackgroundColor(ThemeManager::defaultBackgroundColor(ThemeManager::Dark));
         m_thumbCheck->setChecked(true);
         m_wheelZoomCheck->setChecked(false);
         m_interpolationCombo->setCurrentIndex(0);
@@ -164,7 +172,8 @@ void SettingsDialog::setupUI()
 
 void SettingsDialog::accept()
 {
-    const QVector<QPair<QString, QKeySequence>> shortcuts = {
+    const QVector<QPair<QString, QKeySequence>> shortcuts = m_reservedShortcuts
+        + QVector<QPair<QString, QKeySequence>>{
         {tr("Next file"), keyNext()},
         {tr("Previous file"), keyPrev()},
         {tr("Zoom in"), keyZoomIn()},
@@ -230,6 +239,10 @@ void SettingsDialog::setSortDescending(bool descending) {
     m_sortOrderCombo->setCurrentIndex(descending ? 1 : 0);
 }
 void SettingsDialog::setConfirmDelete(bool v) { m_confirmDeleteCheck->setChecked(v); }
+void SettingsDialog::setReservedShortcuts(const QVector<QPair<QString, QKeySequence>> &shortcuts)
+{
+    m_reservedShortcuts = shortcuts;
+}
 
 QKeySequence SettingsDialog::keyNext() const { return m_keyNext->keySequence(); }
 QKeySequence SettingsDialog::keyPrev() const { return m_keyPrev->keySequence(); }

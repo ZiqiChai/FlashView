@@ -23,6 +23,7 @@ constexpr int    kZoomMs   = 160;   // smooth zoom animation duration
 constexpr double kMinScale = 0.02;  // zoom-out floor
 constexpr double kMaxScale = 100.0; // zoom-in ceiling
 constexpr int    kResampleDelayMs = 180;
+constexpr int    kMaxImageMegabytes = 1024; // 256 megapixels at 32 bits
 constexpr qint64 kMaxSourcePixels = 24LL * 1024 * 1024;
 constexpr qint64 kMaxResamplePixels = 16LL * 1024 * 1024;
 }
@@ -37,6 +38,11 @@ ImageViewer::ImageViewer(QWidget *parent) : QGraphicsView(parent)
     setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setFrameShape(QFrame::NoFrame);
+    // A focused scroll area consumes PageUp/PageDown, which page between files.
+    setFocusPolicy(Qt::NoFocus);
+    // Qt rejects images above 128 MB by default, which is only 32 megapixels.
+    // Stay bounded so a corrupt header cannot request arbitrary memory.
+    QImageReader::setAllocationLimit(kMaxImageMegabytes);
     setTransformationAnchor(QGraphicsView::AnchorViewCenter);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
 

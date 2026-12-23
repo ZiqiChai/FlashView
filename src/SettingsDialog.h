@@ -8,6 +8,8 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QLabel>
+#include <QPair>
+#include <QVector>
 
 class SettingsDialog : public QDialog
 {
@@ -35,6 +37,8 @@ public:
     void setSortKey(int key);
     void setSortDescending(bool descending);
     void setConfirmDelete(bool v);
+    // Named shortcuts that cannot be edited here but must not be reused.
+    void setReservedShortcuts(const QVector<QPair<QString, QKeySequence>> &shortcuts);
 
     // Key sequences
     QKeySequence keyNext() const;
@@ -78,6 +82,7 @@ private:
     QComboBox *m_sortOrderCombo = nullptr;
     QCheckBox *m_confirmDeleteCheck = nullptr;
     QColor m_bgColor;
+    QVector<QPair<QString, QKeySequence>> m_reservedShortcuts;
 
     // Keys tab
     QKeySequenceEdit *m_keyNext = nullptr;

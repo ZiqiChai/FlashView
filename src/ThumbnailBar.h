@@ -7,6 +7,8 @@
 #include <QFutureWatcher>
 #include <QImage>
 #include <QDir>
+#include <QHash>
+#include <QIcon>
 #include <QPointer>
 
 class QPropertyAnimation;

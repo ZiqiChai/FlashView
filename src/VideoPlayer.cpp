@@ -247,7 +247,15 @@ void VideoPlayer::retranslateUi()
 
 VideoPlayer::~VideoPlayer()
 {
-    stop();
+    // Child widgets are destroyed in creation order, which would take the
+    // video surface away from a live pipeline and corrupt the heap in Qt 6.2.
+    // The player has to go first, while its outputs still exist.
+    if (m_player) {
+        disconnect(m_player, nullptr, this, nullptr);
+        m_player->stop();
+        delete m_player;
+        m_player = nullptr;
+    }
 }
 
 void VideoPlayer::ensurePlayerReady()
@@ -347,6 +355,11 @@ void VideoPlayer::ensurePlayerReady()
             ? IconButton::Icon::VolumeMuted
             : IconButton::Icon::VolumeHigh);
     });
+    // Reachable with Tab, but a click must not redirect Space, Home or End
+    // from the window to the control that was clicked.
+    for (QWidget *control : std::initializer_list<QWidget *>{
+             m_playBtn, m_seekSlider, m_muteBtn, m_volumeSlider})
+        control->setFocusPolicy(Qt::TabFocus);
     connect(m_volumeSlider, &QSlider::valueChanged, this, [this](int v) {
         if (m_audioOutput)
             m_audioOutput->setVolume(v / 100.0);
